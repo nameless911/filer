@@ -424,6 +424,7 @@ class MainWindow(QMainWindow):
         make("新しいタブ", lambda: self.new_tab(self._path), "Ctrl+T")
         make("タブを閉じる", self.close_current_tab, "Ctrl+W")
         make("ウィンドウを閉じる", self.close, ("Ctrl+Shift+W", "Alt+F4"))
+        make("Filer を終了", QApplication.quit, "Ctrl+Q")
         make("閉じたタブを開く", self.reopen_tab, "Ctrl+Shift+T")
         make("次のタブ", lambda: self._step_tab(1), "Ctrl+Tab")
         make("前のタブ", lambda: self._step_tab(-1), "Ctrl+Shift+Tab")
