@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QDrag, QMouseEvent
+from PySide6.QtGui import QColor, QCursor, QDrag, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileIconProvider,
@@ -54,6 +54,8 @@ SORT_KEYS = {
 
 
 TAB_MIME = "application/x-filer-tab"
+# 引き出し中に見せる窓の絵の濃さ
+PREVIEW_OPACITY = 0.75
 
 # タブバーからこれだけ縦に離れたら「引き剥がし」とみなす。
 # 横方向の移動は並べ替えなので、縦だけを見る。
@@ -108,6 +110,7 @@ class TabBar(QTabBar):
         self.setAcceptDrops(True)
         self._press_index = -1
         self._tearing = False
+        self._grab_global = QPoint()
         # 差し込み口。main 側がタブの中身を知っているので、そちらに任せる。
         self.take_tab = None      # (index) -> key   タブを取り外して控えを返す
         self.adopt_tab = None     # (key, index)     控えを受け取って差し込む
@@ -134,6 +137,8 @@ class TabBar(QTabBar):
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self._press_index = self.tabAt(event.position().toPoint())
+            # 掴んだ場所。窓の絵はここを持って動かす。
+            self._grab_global = event.globalPosition().toPoint()
             self._tearing = False
         super().mousePressEvent(event)
 
@@ -153,13 +158,32 @@ class TabBar(QTabBar):
         y = event.position().toPoint().y()
         return y < -TEAR_MARGIN or y > self.height() + TEAR_MARGIN
 
+    def _window_preview(self):
+        """引き出し中に持たせる絵。窓を原寸のまま、下の画面が透ける程度に薄くして使う。"""
+        win = self.window()
+        shot = win.grab()
+        if shot.isNull():
+            return self.grab(self.tabRect(max(self.currentIndex(), 0)))
+        dpr = shot.devicePixelRatio() or 1.0
+        out = QPixmap(shot.size())
+        out.setDevicePixelRatio(dpr)
+        out.fill(Qt.GlobalColor.transparent)
+        p = QPainter(out)
+        p.setOpacity(PREVIEW_OPACITY)
+        p.drawPixmap(0, 0, shot)
+        p.setOpacity(1.0)
+        p.setPen(QColor(0, 0, 0, 160))
+        p.drawRect(0, 0, int(shot.width() / dpr) - 1, int(shot.height() / dpr) - 1)
+        p.end()
+        return out
+
     def _start_tear(self, event):
         self._tearing = True
         index = self._press_index
         self._press_index = -1
 
-        # 見た目用の絵は取り外す前に取る
-        pixmap = self.grab(self.tabRect(index))
+        # 見た目用の絵は取り外す前に取る。窓の中身を原寸で見せる。
+        pixmap = self._window_preview()
 
         # QTabBar 内部の並べ替え状態を終わらせる。放置すると掴んだままになる。
         release = QMouseEvent(
@@ -178,7 +202,8 @@ class TabBar(QTabBar):
         drag = QDrag(self)
         drag.setMimeData(mime)
         drag.setPixmap(pixmap)
-        drag.setHotSpot(QPoint(pixmap.width() // 2, pixmap.height() // 2))
+        grab = self.window().mapFromGlobal(self._grab_global)
+        drag.setHotSpot(QPoint(max(grab.x(), 0), max(grab.y(), 0)))
         result = drag.exec(Qt.DropAction.MoveAction)
 
         if result == Qt.DropAction.MoveAction:
