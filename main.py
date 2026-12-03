@@ -38,6 +38,7 @@ import control
 import model as core
 import osops
 import session
+import unescape
 import theme
 import view as ui
 import winframe
@@ -544,6 +545,8 @@ class MainWindow(QMainWindow):
         row.addWidget(self.address, 1)
 
         self.search = QLineEdit(placeholderText="絞り込む", objectName="Search")
+        self._address_len = 0
+        self.address.textEdited.connect(self._address_edited)
         self.search.setFixedWidth(170)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._on_filter)
@@ -1184,7 +1187,7 @@ class MainWindow(QMainWindow):
         self.search.selectAll()
 
     def _commit_path(self):
-        target = os.path.expandvars(self.address.text().strip().strip('"'))
+        target = os.path.expandvars(unescape.decode(self.address.text().strip()).strip('"'))
         if not target:
             return
         if os.path.isdir(target):
@@ -1206,6 +1209,17 @@ class MainWindow(QMainWindow):
                 view = self._current_view()
                 view.setCurrentIndex(idx)
                 view.scrollTo(idx)
+            self._address_len = len(self._path)
+
+    def _address_edited(self, text):
+        """貼り付け（一度に 2 文字以上増えた）のときだけ、%E6%97%A5 や \u65e5 を日本語に直す。"""
+        grew = len(text) - self._address_len
+        if grew > 1:
+            fixed = unescape.decode(text)
+            if fixed != text:
+                self.address.setText(fixed)
+                text = fixed
+        self._address_len = len(text)
                 return
 
     def _update_status(self):
