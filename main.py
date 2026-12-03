@@ -381,10 +381,20 @@ class MainWindow(QMainWindow):
         self.btn_max.setText("❐" if self.isMaximized() else "□")
 
     def eventFilter(self, obj, event):
+        if (
+            obj is self.sidebar.viewport()
+            and event.type() == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.MiddleButton
+        ):
+            item = self.sidebar.itemAt(event.position().toPoint())
+            path = item.data(Qt.ItemDataRole.UserRole) if item else None
+            if path:
+                self.new_tab(path)
+            return True
         if event.type() == QEvent.Type.MouseButtonPress:
             button = event.button()
             if button == Qt.MouseButton.BackButton:
-                self.go_back()
+                self.go_back_or_close()
                 return True
             if button == Qt.MouseButton.ForwardButton:
                 self.go_forward()
@@ -477,19 +487,20 @@ class MainWindow(QMainWindow):
         title_row.setSpacing(0)
 
         self.tabbar = ui.TabBar()
+        self.tabbar.setIconSize(QSize(16, 16))
         self.tabbar.currentChanged.connect(self._on_tab_changed)
         self.tabbar.tabCloseRequested.connect(self.close_tab)
         # 窓をまたぐ移動の差し込み口
         self.tabbar.take_tab = self._take_tab
         self.tabbar.adopt_tab = self._adopt_tab
         self.tabbar.spawn_window = self._spawn_window
-        title_row.addWidget(self.tabbar)
-
-        self.btn_newtab = QToolButton(text="＋", objectName="NewTab")
         self.tabbar.peek_tab = self._peek_tab
         self.tabbar.forget_tab = lambda key: PENDING_TABS.pop(key, None)
         self.titlebar.preview_tab = self.tabbar.show_placeholder
         self.titlebar.clear_preview = self.tabbar.hide_placeholder
+        title_row.addWidget(self.tabbar)
+
+        self.btn_newtab = QToolButton(text="＋", objectName="NewTab")
         self.btn_newtab.setFixedSize(28, 24)
         self.btn_newtab.setToolTip("新しいタブ (Ctrl+T)")
         self.btn_newtab.clicked.connect(lambda: self.new_tab(self._path))
@@ -547,13 +558,11 @@ class MainWindow(QMainWindow):
         # アドレスバーはナビゲーションと検索の間で伸ばす
         self.addressbar = ui.AddressBar()
         self.addressbar.pathChosen.connect(self._goto_crumb)
+        self.addressbar.pathChosenNewTab.connect(lambda path: self.new_tab(path))
         self.address = self.addressbar.edit
         # 全選択の状態から貼り付けても「貼り付け」と判定されるよう、長さを 0 から数える
         self.addressbar.editStarted.connect(lambda: setattr(self, "_address_len", 0))
         self.address.returnPressed.connect(self._commit_path)
-        row.addWidget(self.address, 1)
-
-        self.search = QLineEdit(placeholderText="絞り込む", objectName="Search")
         self._address_len = 0
         self.address.textEdited.connect(self._address_edited)
         row.addWidget(self.addressbar, 1)
@@ -582,7 +591,8 @@ class MainWindow(QMainWindow):
         self.sidebar.setSpacing(0)
         self.sidebar.setUniformItemSizes(False)
         self.sidebar.itemActivated.connect(self._on_place)
-        self.sidebar.itemClicked.connect(self._on_place)
+        self.sidebar.itemClicked.connect(self._on_place_clicked)
+        self.sidebar.viewport().installEventFilter(self)  # 中クリックで新しいタブ
         self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.sidebar.customContextMenuRequested.connect(self._sidebar_ctx_menu)
         self.sidebar.setItemDelegate(SidebarDelegate(self.sidebar))
@@ -691,6 +701,7 @@ class MainWindow(QMainWindow):
                 else:
                     tab["path"] = home
                     win.tabbar.setTabText(i, win._tab_label(home))
+                    win.tabbar.setTabIcon(i, win._tab_icon(home))
                     win.tabbar.setTabToolTip(i, home)
         self.status.setText(f"{drive} を取り外しています…")
         QApplication.processEvents()
@@ -730,6 +741,7 @@ class MainWindow(QMainWindow):
             tab["path"] = path
             idx = self.tabbar.currentIndex()
             self.tabbar.setTabText(idx, self._tab_label(path))
+            self.tabbar.setTabIcon(idx, self._tab_icon(path))
             self.tabbar.setTabToolTip(idx, path)
 
         self.model.load(entries, skipped)
@@ -746,8 +758,12 @@ class MainWindow(QMainWindow):
     # --- タブ ---------------------------------------------------------------
     def new_tab(self, path=None, switch=True):
         path = path or self._path or os.path.expanduser("~")
-        self._tabs.append({"path": path, "history": [], "future": []})
-        idx = self.tabbar.addTab(self._tab_label(path))
+        tab = {"path": path, "history": [], "future": []}
+        if switch:
+            # 開く前に見ていたタブを覚えておく。戻る（BTN4）で戻る先になる。
+            tab["opener"] = self._current_tab()
+        self._tabs.append(tab)
+        idx = self.tabbar.addTab(self._tab_icon(path), self._tab_label(path))
         self.tabbar.setTabToolTip(idx, path)
         if switch:
             self.tabbar.setCurrentIndex(idx)
@@ -773,7 +789,7 @@ class MainWindow(QMainWindow):
             return
         state = self._closed.pop()
         self._tabs.append(state)
-        idx = self.tabbar.addTab(self._tab_label(state["path"]))
+        idx = self.tabbar.addTab(self._tab_icon(state["path"]), self._tab_label(state["path"]))
         self.tabbar.setTabToolTip(idx, state["path"])
         self.tabbar.setCurrentIndex(idx)
 
@@ -803,7 +819,7 @@ class MainWindow(QMainWindow):
         # -1 は末尾（タブバー以外の場所に落とされたとき）
         index = len(self._tabs) if index < 0 else max(0, min(index, len(self._tabs)))
         self._tabs.insert(index, state)
-        self.tabbar.insertTab(index, self._tab_label(state["path"]))
+        self.tabbar.insertTab(index, self._tab_icon(state["path"]), self._tab_label(state["path"]))
         self.tabbar.setTabToolTip(index, state["path"])
         self.tabbar.setCurrentIndex(index)
         self.raise_()
@@ -909,6 +925,10 @@ class MainWindow(QMainWindow):
             self.navigate(self._tabs[index]["path"], record=False)
         finally:
             self._switching = False
+
+    def _tab_icon(self, path):
+        """タブの左に出す絵。一覧やサイドバーと同じ、シェルのフォルダー／ドライブのアイコン。"""
+        return self.model.icons.for_path(path)
 
     def _tab_label(self, path):
         return os.path.basename(path.rstrip(os.sep)) or path.rstrip(os.sep) or path
@@ -1125,6 +1145,21 @@ class MainWindow(QMainWindow):
             tab["future"].append(self._path)
             self.navigate(tab["history"].pop(), record=False)
 
+    def go_back_or_close(self):
+        """戻る（BTN4）。遡れない新規タブなら、閉じて開いた元のタブへ戻る。"""
+        tab = self._current_tab()
+        if tab and not tab["history"]:
+            opener = tab.get("opener")
+            if opener is not None and len(self._tabs) > 1:
+                target = next((i for i, t in enumerate(self._tabs) if t is opener), -1)
+                if target >= 0:
+                    here = self.tabbar.currentIndex()
+                    self.close_tab(here)
+                    # 閉じた分だけ、後ろの番号がひとつ前へずれる
+                    self._select_tab(target - 1 if target > here else target)
+                    return
+        self.go_back()
+
     def go_forward(self):
         tab = self._current_tab()
         if tab and tab["future"]:
@@ -1163,6 +1198,16 @@ class MainWindow(QMainWindow):
         e = self.model.entry(row)
         if e and e.is_dir:
             self.new_tab(e.path)
+            return True
+        return False
+
+    def _on_place_clicked(self, item):
+        """Ctrl+クリックなら新しいタブで開く。"""
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if path and QApplication.keyboardModifiers() == Qt.KeyboardModifier.ControlModifier:
+            self.new_tab(path)
+            return
+        self._on_place(item)
 
     def _on_place(self, item):
         path = item.data(Qt.ItemDataRole.UserRole)

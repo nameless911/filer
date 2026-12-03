@@ -333,7 +333,7 @@ QTabBar#Tabs::tab:selected {{
     background: {p['row_bg']};
     color: {p['row_text']};
     border: 1px solid {p['tab_border']};
-    border-top: {TAB_ACCENT}px solid {p['tab_accent']};
+    border-top: {TAB_ACCENT}px solid {p['sel_bottom']};
     border-bottom-color: {p['row_bg']};
     border-top-left-radius: {r}px;
     border-top-right-radius: {r}px;

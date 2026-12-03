@@ -23,6 +23,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QCursor, QDrag, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QLabel,
     QFileIconProvider,
     QHBoxLayout,
@@ -478,11 +479,19 @@ class _CrumbButton(QToolButton):
     余白は QSS の padding と枠で足りるので、ここでは文字幅に pad だけ足した大きさを返す。
     """
 
+    middleClicked = Signal()
+
     def __init__(self, text, name, pad, parent=None):
         super().__init__(parent)
         self.setText(text)
         self.setObjectName(name)
         self._pad = pad
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.MiddleButton and self.rect().contains(event.position().toPoint()):
+            self.middleClicked.emit()
+            return
+        super().mouseReleaseEvent(event)
 
     def sizeHint(self):
         base = super().sizeHint()
@@ -501,6 +510,7 @@ class BreadcrumbBar(QWidget):
     """
 
     pathChosen = Signal(str)
+    pathChosenNewTab = Signal(str)  # Ctrl+クリックと中クリック
     editRequested = Signal()
 
     def __init__(self, parent=None):
@@ -534,7 +544,8 @@ class BreadcrumbBar(QWidget):
             seg = _CrumbButton(label.replace("&", "&&"), "CrumbSeg", 8)
             seg.setAutoRaise(True)
             seg.setToolTip(full)
-            seg.clicked.connect(lambda _=False, f=full: self.pathChosen.emit(f))
+            seg.clicked.connect(lambda _=False, f=full: self._chosen(f))
+            seg.middleClicked.connect(lambda f=full: self.pathChosenNewTab.emit(f))
             sep = _CrumbButton("›", "CrumbSep", 6)
             sep.setAutoRaise(True)
             sep.clicked.connect(lambda _=False, i=i, b=sep: self._show_children(i, b))
@@ -542,6 +553,12 @@ class BreadcrumbBar(QWidget):
             self._lay.insertWidget(self._lay.count() - 1, sep)
             self._items.append((seg, sep))
         self._fit()
+
+    def _chosen(self, path):
+        if QApplication.keyboardModifiers() == Qt.KeyboardModifier.ControlModifier:
+            self.pathChosenNewTab.emit(path)
+        else:
+            self.pathChosen.emit(path)
 
     # --- 幅に収める ---------------------------------------------------------
     def resizeEvent(self, event):
@@ -609,6 +626,7 @@ class AddressBar(QStackedWidget):
     """
 
     pathChosen = Signal(str)
+    pathChosenNewTab = Signal(str)
     editStarted = Signal()
 
     def __init__(self, parent=None):
@@ -619,6 +637,7 @@ class AddressBar(QStackedWidget):
         self.addWidget(self.crumbs)
         self.addWidget(self.edit)
         self.crumbs.pathChosen.connect(self.pathChosen)
+        self.crumbs.pathChosenNewTab.connect(self.pathChosenNewTab)
         self.crumbs.editRequested.connect(self.begin_edit)
         self.edit.installEventFilter(self)
 
@@ -1030,6 +1049,12 @@ class FileView(QTreeView):
             return
         super().keyPressEvent(event)
 
+    def mousePressEvent(self, event):
+        if _ctrl_click_handled(self, event, self._on_middle):
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def mouseReleaseEvent(self, event):
         if _middle_handled(self, event, self._on_middle):
             return
@@ -1086,6 +1111,12 @@ class IconView(QListView):
         if _handled(self, event, self._on_activate, self._on_back):
             return
         super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        if _ctrl_click_handled(self, event, self._on_middle):
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
         if _middle_handled(self, event, self._on_middle):
@@ -1221,6 +1252,18 @@ def _dnd_drop(widget, event, on_drop):
     )
     event.accept()
     on_drop(paths, row, copy)
+
+
+def _ctrl_click_handled(widget, event, on_middle) -> bool:
+    """Ctrl+クリックでフォルダーを新しいタブへ。フォルダー以外は普通の複数選択に任せる。"""
+    if event.button() != Qt.MouseButton.LeftButton or on_middle is None:
+        return False
+    if event.modifiers() != Qt.KeyboardModifier.ControlModifier:
+        return False
+    idx = widget.indexAt(event.position().toPoint())
+    if not idx.isValid():
+        return False
+    return bool(on_middle(idx.row()))
 
 
 def _middle_handled(widget, event, on_middle) -> bool:
