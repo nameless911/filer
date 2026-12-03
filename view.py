@@ -23,9 +23,15 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QCursor, QDrag, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QLabel,
     QFileIconProvider,
+    QHBoxLayout,
     QHeaderView,
+    QLineEdit,
     QListView,
+    QMenu,
+    QStackedWidget,
+    QToolButton,
     QStyle,
     QStyleOptionViewItem,
     QStyledItemDelegate,
@@ -38,6 +44,7 @@ import model as core
 import osops
 import theme
 import thumbs
+import winframe
 
 COL_NAME, COL_SIZE, COL_TYPE, COL_DATE, COL_ATTR = 0, 1, 2, 3, 4
 HEADERS = ("名前", "サイズ", "種類", "更新日時", "属性")
@@ -54,12 +61,102 @@ SORT_KEYS = {
 
 
 TAB_MIME = "application/x-filer-tab"
+TAB_TITLE_MIME = "application/x-filer-tab-title"
 # 引き出し中に見せる窓の絵の濃さ
 PREVIEW_OPACITY = 0.75
 
 # タブバーからこれだけ縦に離れたら「引き剥がし」とみなす。
 # 横方向の移動は並べ替えなので、縦だけを見る。
 TEAR_MARGIN = 24
+
+
+def _mime_title(event):
+    data = event.mimeData().data(TAB_TITLE_MIME)
+    return bytes(data).decode("utf-8", "replace") if data else ""
+
+
+class TearSession:
+    """タブを引き出している間の見た目の担当。
+
+    - 一枚だけの窓（最大化でない）は、窓そのものをカーソルに追従させる。
+    - 複数枚の窓は、窓の絵を原寸で浮かべて追従させる。
+    - 他の窓のタブバーの上に来たら、追従物を隠す。受け側がタブを差し込んだ形で見せる。
+    """
+
+    active = None
+
+    def __init__(self, win, grab_global, pixmap=None):
+        self.win = win
+        self.pixmap = pixmap
+        self.moves_window = pixmap is None
+        geo = win.frameGeometry()
+        if self.moves_window:
+            self.offset = grab_global - geo.topLeft()
+            self.follower = win
+            win.setWindowOpacity(PREVIEW_OPACITY)
+            winframe.set_click_through(win, True)
+        else:
+            self.offset = win.mapFromGlobal(grab_global)
+            self.follower = QLabel(None)
+            self.follower.setWindowFlags(
+                Qt.WindowType.Tool
+                | Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+                | Qt.WindowType.WindowTransparentForInput
+                | Qt.WindowType.WindowDoesNotAcceptFocus
+            )
+            self.follower.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            self.follower.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            self.follower.setPixmap(pixmap)
+            self.follower.resize(int(pixmap.width() / pixmap.devicePixelRatio()),
+                                 int(pixmap.height() / pixmap.devicePixelRatio()))
+        self._over = 0
+        self._hidden = False
+        self.timer = QTimer()
+        self.timer.setInterval(8)
+        self.timer.timeout.connect(self._follow)
+        TearSession.active = self
+        self._follow()
+        if not self.moves_window:
+            self.follower.show()
+        self.timer.start()
+
+    def _follow(self):
+        self.follower.move(QCursor.pos() - self.offset)
+
+    def over_target(self, on):
+        """他のタブバーの上に来た（True）／離れた（False）。離れる側は一拍おいて確かめる。"""
+        self._over += 1
+        if on:
+            self._set_hidden(True)
+            return
+        gen = self._over
+        QTimer.singleShot(0, lambda: self._set_hidden(False) if gen == self._over else None)
+
+    def _set_hidden(self, hidden):
+        if hidden == self._hidden:
+            return
+        self._hidden = hidden
+        if self.moves_window:
+            self.win.setWindowOpacity(0.0 if hidden else PREVIEW_OPACITY)
+        else:
+            self.follower.setVisible(not hidden)
+
+    def finish(self):
+        self.timer.stop()
+        if self.moves_window:
+            winframe.set_click_through(self.win, False)
+            self.win.setWindowOpacity(1.0)
+        else:
+            self.follower.hide()
+            self.follower.deleteLater()
+        if TearSession.active is self:
+            TearSession.active = None
+
+
+def _tab_drag_over(on):
+    if TearSession.active:
+        TearSession.active.over_target(on)
 
 
 class DropTitleBar(QWidget):
@@ -74,22 +171,35 @@ class DropTitleBar(QWidget):
         self.setObjectName(object_name)
         self.setAcceptDrops(True)
         self.adopt_tab = None  # (key, index) index が -1 なら末尾
+        self.preview_tab = None  # (title, index) 差し込んだ形を見せる
+        self.clear_preview = None
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasFormat(TAB_MIME) and self.adopt_tab:
             event.setDropAction(Qt.DropAction.MoveAction)
             event.accept()
+            _tab_drag_over(True)
+            if self.preview_tab:
+                self.preview_tab(_mime_title(event), -1)
             return
         event.ignore()
 
     def dragMoveEvent(self, event):
         self.dragEnterEvent(event)
 
+    def dragLeaveEvent(self, event):
+        _tab_drag_over(False)
+        if self.clear_preview:
+            self.clear_preview()
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event):
         data = event.mimeData().data(TAB_MIME)
         if not data or not self.adopt_tab:
             event.ignore()
             return
+        if self.clear_preview:
+            self.clear_preview(now=True)
         self.adopt_tab(bytes(data).decode(), -1)
         event.setDropAction(Qt.DropAction.MoveAction)
         event.accept()
@@ -111,10 +221,14 @@ class TabBar(QTabBar):
         self._press_index = -1
         self._tearing = False
         self._grab_global = QPoint()
+        self._ph_index = -1   # 他の窓から来るタブの仮置き（見せるだけ）
+        self._ph_gen = 0
         # 差し込み口。main 側がタブの中身を知っているので、そちらに任せる。
         self.take_tab = None      # (index) -> key   タブを取り外して控えを返す
         self.adopt_tab = None     # (key, index)     控えを受け取って差し込む
         self.spawn_window = None  # (key, global_pos) 新しい窓にする
+        self.peek_tab = None      # (index) -> key   取り外さずに控えだけ作る（窓ごと移すとき）
+        self.forget_tab = None    # (key)            使わなかった控えを捨てる
         self.setTabsClosable(True)
         self.setMovable(True)
         self.setExpanding(False)
@@ -181,9 +295,18 @@ class TabBar(QTabBar):
         self._tearing = True
         index = self._press_index
         self._press_index = -1
+        win = self.window()
+        title = self.tabText(index)
 
-        # 見た目用の絵は取り外す前に取る。窓の中身を原寸で見せる。
-        pixmap = self._window_preview()
+        # 一枚だけの窓は、窓ごと動かす。タブは取り外さない（中身を空にしない）。
+        whole = (
+            self.count() == 1
+            and self.peek_tab is not None
+            and not win.isMaximized()
+            and not win.isFullScreen()
+        )
+        # 見た目用の絵は取り外す前に取る。
+        pixmap = None if whole else self._window_preview()
 
         # QTabBar 内部の並べ替え状態を終わらせる。放置すると掴んだままになる。
         release = QMouseEvent(
@@ -195,35 +318,95 @@ class TabBar(QTabBar):
         )
         super().mouseReleaseEvent(release)
 
-        key = self.take_tab(index)
+        key = self.peek_tab(index) if whole else self.take_tab(index)
         mime = QMimeData()
         mime.setData(TAB_MIME, key.encode())
+        mime.setData(TAB_TITLE_MIME, title.encode("utf-8"))
 
+        # 見せるのは TearSession が担当するので、QDrag の絵は空にする。
+        blank = QPixmap(1, 1)
+        blank.fill(Qt.GlobalColor.transparent)
         drag = QDrag(self)
         drag.setMimeData(mime)
-        drag.setPixmap(pixmap)
-        grab = self.window().mapFromGlobal(self._grab_global)
-        drag.setHotSpot(QPoint(max(grab.x(), 0), max(grab.y(), 0)))
-        result = drag.exec(Qt.DropAction.MoveAction)
+        drag.setPixmap(blank)
+        session = TearSession(win, self._grab_global, pixmap)
+        try:
+            result = drag.exec(Qt.DropAction.MoveAction)
+        finally:
+            session.finish()
 
         if result == Qt.DropAction.MoveAction:
-            if self.count() == 0:
-                # 空になった窓は畳む。今のイベント処理が終わってから消すこと
+            if self.count() == 0 or whole:
+                # 空になった窓（窓ごと移した窓）は畳む。今のイベント処理が終わってから消すこと
                 # （処理の途中で自分を消すと落ちる）。
-                QTimer.singleShot(0, self.window().close)
+                QTimer.singleShot(0, win.close)
             return
 
         # 誰も受け取らなかった場合
-        if self.count() == 0 and self.adopt_tab:
+        if whole:
+            if self.forget_tab:
+                self.forget_tab(key)  # 窓はいま動かした場所に居続ける
+        elif self.count() == 0 and self.adopt_tab:
             self.adopt_tab(key, 0)  # 最後の一枚だったので元に戻す
         elif self.spawn_window:
             self.spawn_window(key, QCursor.pos())
 
     # --- 受け入れ -----------------------------------------------------------
+    def _drop_index(self, pos):
+        """タブの無い場所なら末尾。仮置きのタブがある分は数えない。"""
+        real = self.count() - (1 if self._ph_index >= 0 else 0)
+        j = self.tabAt(pos)
+        if j < 0:
+            return real
+        if self._ph_index >= 0 and j > self._ph_index:
+            j -= 1
+        return j
+
+    def show_placeholder(self, title, index):
+        """他の窓から来たタブを、差し込んだ形で見せる。本物のタブにはしない。"""
+        self._ph_gen += 1
+        if index < 0:
+            index = self.count() - (1 if self._ph_index >= 0 else 0)
+        if index == self._ph_index:
+            return
+        # 本物のタブと食い違うので、通知は出さない（main の _tabs とは無関係の見せ物）
+        self.blockSignals(True)
+        try:
+            if self._ph_index >= 0:
+                self.removeTab(self._ph_index)
+                self._ph_index = -1
+            index = max(0, min(index, self.count()))
+            self.insertTab(index, title or "…")
+            self.setTabButton(index, QTabBar.ButtonPosition.RightSide, None)
+            self._ph_index = index
+        finally:
+            self.blockSignals(False)
+
+    def hide_placeholder(self, now=False):
+        self._ph_gen += 1
+        gen = self._ph_gen
+        if now:
+            self._remove_placeholder()
+        else:
+            # 親のタイトルバーとの間を行き来する一瞬で消えないよう、一拍おく
+            QTimer.singleShot(0, lambda: self._remove_placeholder() if gen == self._ph_gen else None)
+
+    def _remove_placeholder(self):
+        if self._ph_index < 0:
+            return
+        self.blockSignals(True)
+        try:
+            self.removeTab(self._ph_index)
+            self._ph_index = -1
+        finally:
+            self.blockSignals(False)
+
     def dragEnterEvent(self, event):
         if event.mimeData().hasFormat(TAB_MIME) and self.adopt_tab:
             event.setDropAction(Qt.DropAction.MoveAction)
             event.accept()
+            _tab_drag_over(True)
+            self.show_placeholder(_mime_title(event), self._drop_index(event.position().toPoint()))
             return
         event.ignore()
 
@@ -231,21 +414,246 @@ class TabBar(QTabBar):
         if event.mimeData().hasFormat(TAB_MIME):
             event.setDropAction(Qt.DropAction.MoveAction)
             event.accept()
+            _tab_drag_over(True)
+            self.show_placeholder(_mime_title(event), self._drop_index(event.position().toPoint()))
             return
         event.ignore()
+
+    def dragLeaveEvent(self, event):
+        _tab_drag_over(False)
+        self.hide_placeholder()
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
         data = event.mimeData().data(TAB_MIME)
         if not data or not self.adopt_tab:
             event.ignore()
             return
-        pos = event.position().toPoint()
-        index = self.tabAt(pos)
-        if index < 0:
-            index = self.count()  # タブの無い場所に落としたら末尾へ
+        index = self._ph_index if self._ph_index >= 0 else self._drop_index(event.position().toPoint())
+        self.hide_placeholder(now=True)
         self.adopt_tab(bytes(data).decode(), index)
         event.setDropAction(Qt.DropAction.MoveAction)
         event.accept()
+
+
+def split_path(path):
+    """パスを (表示名, そこまでのパス) の並びにする。先頭はドライブ（UNC なら \\\\サーバー\\共有）。"""
+    path = os.path.abspath(path)
+    drive, rest = os.path.splitdrive(path)
+    root = (drive + os.sep) if drive else os.sep
+    parts = [(drive or os.sep, root)]
+    cur = root
+    for name in rest.split(os.sep):
+        if name:
+            cur = os.path.join(cur, name)
+            parts.append((name, cur))
+    return parts
+
+
+def child_dirs(path, limit=400):
+    """直下のフォルダー名を並べる。読めなければ空。隠し・システムは出さない。"""
+    names = []
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                try:
+                    if not e.is_dir():
+                        continue
+                    attrs = getattr(e.stat(), "st_file_attributes", 0)
+                    if attrs & 0x2 or attrs & 0x4:  # hidden / system
+                        continue
+                except OSError:
+                    continue
+                names.append(e.name)
+    except OSError:
+        return []
+    names.sort(key=str.casefold)
+    return names[:limit]
+
+
+class _CrumbButton(QToolButton):
+    """文字ぴったりの幅のボタン。
+
+    QToolButton は Qt のスタイルが左右に余白を足すので、そのままだと階層の間が間延びする。
+    余白は QSS の padding と枠で足りるので、ここでは文字幅に pad だけ足した大きさを返す。
+    """
+
+    def __init__(self, text, name, pad, parent=None):
+        super().__init__(parent)
+        self.setText(text)
+        self.setObjectName(name)
+        self._pad = pad
+
+    def sizeHint(self):
+        base = super().sizeHint()
+        shown = self.text().replace("&&", "&")
+        return QSize(self.fontMetrics().horizontalAdvance(shown) + self._pad, base.height())
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+
+class BreadcrumbBar(QWidget):
+    """Explorer のパンくず。各階層を押すとそこへ移り、› を押すと下のフォルダーを選べる。
+
+    余白を押すと editRequested（文字入力に切り替える）。
+    幅が足りないときは左側の階層を「…」にまとめる。
+    """
+
+    pathChosen = Signal(str)
+    editRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("Crumbs")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._parts = []
+        self._items = []  # (seg, sep)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(3, 1, 3, 1)
+        lay.setSpacing(0)
+        self._lay = lay
+        self._more = QToolButton(text="…", objectName="CrumbMore")
+        self._more.setAutoRaise(True)
+        self._more.clicked.connect(self._show_hidden_menu)
+        self._more.hide()
+        lay.addWidget(self._more)
+        lay.addStretch(1)
+        self._first_visible = 0
+
+    def set_path(self, path):
+        parts = split_path(path) if path else []
+        if parts == self._parts:
+            return
+        self._parts = parts
+        for seg, sep in self._items:
+            seg.deleteLater()
+            sep.deleteLater()
+        self._items = []
+        for i, (label, full) in enumerate(parts):
+            seg = _CrumbButton(label.replace("&", "&&"), "CrumbSeg", 8)
+            seg.setAutoRaise(True)
+            seg.setToolTip(full)
+            seg.clicked.connect(lambda _=False, f=full: self.pathChosen.emit(f))
+            sep = _CrumbButton("›", "CrumbSep", 6)
+            sep.setAutoRaise(True)
+            sep.clicked.connect(lambda _=False, i=i, b=sep: self._show_children(i, b))
+            self._lay.insertWidget(self._lay.count() - 1, seg)
+            self._lay.insertWidget(self._lay.count() - 1, sep)
+            self._items.append((seg, sep))
+        self._fit()
+
+    # --- 幅に収める ---------------------------------------------------------
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        if not self._items:
+            return
+        for seg, sep in self._items:
+            seg.show()
+            sep.show()
+        self._more.hide()
+        margins = self._lay.contentsMargins()
+        avail = self.width() - margins.left() - margins.right()
+        widths = [seg.sizeHint().width() + sep.sizeHint().width() for seg, sep in self._items]
+        total = sum(widths)
+        start = 0
+        more_w = self._more.sizeHint().width()
+        while total + (more_w if start else 0) > avail and start < len(self._items) - 1:
+            total -= widths[start]
+            seg, sep = self._items[start]
+            seg.hide()
+            sep.hide()
+            start += 1
+            if start == 1:
+                total += more_w
+        self._first_visible = start
+        self._more.setVisible(start > 0)
+
+    # --- メニュー -----------------------------------------------------------
+    def _show_hidden_menu(self):
+        menu = QMenu(self)
+        for label, full in self._parts[: self._first_visible]:
+            menu.addAction(label, lambda f=full: self.pathChosen.emit(f))
+        menu.exec(self._more.mapToGlobal(QPoint(0, self._more.height())))
+
+    def _show_children(self, index, button):
+        base = self._parts[index][1]
+        nxt = self._parts[index + 1][0] if index + 1 < len(self._parts) else None
+        menu = QMenu(self)
+        names = child_dirs(base)
+        if not names:
+            menu.addAction("（フォルダーはありません）").setEnabled(False)
+        for name in names:
+            act = menu.addAction(name.replace("&", "&&"))
+            if name == nxt:
+                f = act.font()
+                f.setBold(True)
+                act.setFont(f)
+            act.triggered.connect(lambda _=False, n=name: self.pathChosen.emit(os.path.join(base, n)))
+        menu.exec(button.mapToGlobal(QPoint(0, button.height())))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.editRequested.emit()
+            return
+        super().mousePressEvent(event)
+
+
+class AddressBar(QStackedWidget):
+    """普段はパンくず、押すか Ctrl+E で文字入力に切り替わるアドレス欄。
+
+    edit は文字入力のほう。外からは今までどおり QLineEdit として扱える。
+    """
+
+    pathChosen = Signal(str)
+    editStarted = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._path = ""
+        self.crumbs = BreadcrumbBar()
+        self.edit = QLineEdit(objectName="Address")
+        self.addWidget(self.crumbs)
+        self.addWidget(self.edit)
+        self.crumbs.pathChosen.connect(self.pathChosen)
+        self.crumbs.editRequested.connect(self.begin_edit)
+        self.edit.installEventFilter(self)
+
+    def editing(self):
+        return self.currentWidget() is self.edit
+
+    def set_path(self, path):
+        self._path = path
+        self.crumbs.set_path(path)
+        if not self.editing():
+            self.edit.setText(path)
+
+    def begin_edit(self):
+        self.setCurrentWidget(self.edit)
+        self.edit.setText(self._path)
+        self.edit.setFocus()
+        self.edit.selectAll()
+        self.editStarted.emit()
+
+    def end_edit(self):
+        self.setCurrentWidget(self.crumbs)
+        self.edit.setText(self._path)
+
+    def eventFilter(self, obj, event):
+        if obj is self.edit:
+            t = event.type()
+            if t == QEvent.Type.FocusOut and event.reason() not in (
+                Qt.FocusReason.PopupFocusReason,
+                Qt.FocusReason.ActiveWindowFocusReason,
+            ):
+                QTimer.singleShot(0, self.end_edit)
+            elif t == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self.end_edit()
+                return True
+        return super().eventFilter(obj, event)
 
 
 class IconSource:

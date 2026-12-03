@@ -157,3 +157,31 @@ def _hit(window, gx, gy):
     if window.caption_hit(gx, gy):
         return HTCAPTION
     return HTCLIENT
+
+
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
+
+
+def set_click_through(window, on: bool):
+    """窓をマウスに対して透明にする（下の窓がクリックやドロップを受ける）。
+
+    半透明（setWindowOpacity で layered になっている）窓でしか効かないので、
+    先に不透明度を 1 未満にしてから呼ぶこと。Windows 以外では何もしない。
+    """
+    if not IS_WINDOWS:
+        return
+    try:
+        hwnd = int(window.winId())
+        user32 = ctypes.windll.user32
+        get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+        set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        get_long.restype = ctypes.c_ssize_t
+        get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+        set_long.restype = ctypes.c_ssize_t
+        set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        ex = get_long(hwnd, GWL_EXSTYLE)
+        ex = (ex | WS_EX_TRANSPARENT) if on else (ex & ~WS_EX_TRANSPARENT)
+        set_long(hwnd, GWL_EXSTYLE, ex)
+    except (OSError, AttributeError, ValueError):
+        pass

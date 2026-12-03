@@ -486,6 +486,10 @@ class MainWindow(QMainWindow):
         title_row.addWidget(self.tabbar)
 
         self.btn_newtab = QToolButton(text="＋", objectName="NewTab")
+        self.tabbar.peek_tab = self._peek_tab
+        self.tabbar.forget_tab = lambda key: PENDING_TABS.pop(key, None)
+        self.titlebar.preview_tab = self.tabbar.show_placeholder
+        self.titlebar.clear_preview = self.tabbar.hide_placeholder
         self.btn_newtab.setFixedSize(28, 24)
         self.btn_newtab.setToolTip("新しいタブ (Ctrl+T)")
         self.btn_newtab.clicked.connect(lambda: self.new_tab(self._path))
@@ -541,13 +545,20 @@ class MainWindow(QMainWindow):
             b.setToolTip(tip)
 
         # アドレスバーはナビゲーションと検索の間で伸ばす
-        self.address = QLineEdit(objectName="Address")
+        self.addressbar = ui.AddressBar()
+        self.addressbar.pathChosen.connect(self._goto_crumb)
+        self.address = self.addressbar.edit
+        # 全選択の状態から貼り付けても「貼り付け」と判定されるよう、長さを 0 から数える
+        self.addressbar.editStarted.connect(lambda: setattr(self, "_address_len", 0))
         self.address.returnPressed.connect(self._commit_path)
         row.addWidget(self.address, 1)
 
         self.search = QLineEdit(placeholderText="絞り込む", objectName="Search")
         self._address_len = 0
         self.address.textEdited.connect(self._address_edited)
+        row.addWidget(self.addressbar, 1)
+
+        self.search = QLineEdit(placeholderText="絞り込む", objectName="Search")
         self.search.setFixedWidth(170)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._on_filter)
@@ -776,6 +787,12 @@ class MainWindow(QMainWindow):
         self.tabbar.removeTab(index)
         key = uuid.uuid4().hex
         PENDING_TABS[key] = state
+        return key
+
+    def _peek_tab(self, index):
+        """タブを取り外さず、控えだけ作る。窓ごと移すときに使う。"""
+        key = uuid.uuid4().hex
+        PENDING_TABS[key] = self._tabs[index]
         return key
 
     def _adopt_tab(self, key, index):
@@ -1176,12 +1193,26 @@ class MainWindow(QMainWindow):
     # --- 表示の更新 ---------------------------------------------------------
     def _update_address(self):
         """編集中は書き換えない。入力の途中で奪われると腹が立つので。"""
-        if not self.address.hasFocus():
-            self.address.setText(self._path)
+        self.addressbar.set_path(self._path)
+        if not self.addressbar.editing():
+            self._address_len = len(self._path)
+
+    def _address_edited(self, text):
+        """貼り付け（一度に 2 文字以上増えた）のときだけ、%E6%97%A5 や \u65e5 を日本語に直す。"""
+        grew = len(text) - self._address_len
+        if grew > 1:
+            fixed = unescape.decode(text)
+            if fixed != text:
+                self.address.setText(fixed)
+                text = fixed
+        self._address_len = len(text)
 
     def _focus_address(self):
-        self.address.setFocus()
-        self.address.selectAll()
+        self.addressbar.begin_edit()
+
+    def _goto_crumb(self, path):
+        self._current_view().setFocus()
+        self.navigate(path)
 
     def _focus_search(self):
         self.search.setFocus()
@@ -1210,17 +1241,6 @@ class MainWindow(QMainWindow):
                 view = self._current_view()
                 view.setCurrentIndex(idx)
                 view.scrollTo(idx)
-            self._address_len = len(self._path)
-
-    def _address_edited(self, text):
-        """貼り付け（一度に 2 文字以上増えた）のときだけ、%E6%97%A5 や \u65e5 を日本語に直す。"""
-        grew = len(text) - self._address_len
-        if grew > 1:
-            fixed = unescape.decode(text)
-            if fixed != text:
-                self.address.setText(fixed)
-                text = fixed
-        self._address_len = len(text)
                 return
 
     def _update_status(self):

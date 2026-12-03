@@ -261,6 +261,29 @@ QLineEdit#Address {{
 }}
 QLineEdit#Address:focus {{ border: 1px solid {p['sel_bottom']}; }}
 
+#Crumbs {{
+    background: {p['field_bg']};
+    border: 1px solid {p['btn_border']};
+    border-radius: {max(r, 3)}px;
+}}
+/* ツールバーの QToolButton の規則（大きい記号用）を打ち消して、一覧と同じ文字の大きさにする。 */
+#Crumbs QToolButton {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: {max(r - 1, 2)}px;
+    color: {p['crumb_text']};
+    font-size: {FONT_SIZE}pt;
+    padding: 1px 3px;
+}}
+/* 字面が下寄りなので、padding-bottom で約 1.5px 持ち上げる（文字は余白を除いた中央に置かれる） */
+#Crumbs QToolButton#CrumbSep {{ padding: 0px 0px 3px 0px; font-size: {FONT_SIZE + 3}pt; color: {p['row_dim']}; }}
+/* 触れた階層に枠を出す（Explorer と同じ）。 */
+#Crumbs QToolButton:hover {{
+    background: {p['btn_hover']};
+    border: 1px solid {p['btn_border']};
+}}
+#Crumbs QToolButton:pressed {{ background: {p['btn_border']}; }}
+
 #TitleBar {{
     background: {fill('toolbar_top', 'toolbar_bottom')};
     border-bottom: 1px solid {p['toolbar_border']};
