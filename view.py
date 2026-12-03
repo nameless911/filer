@@ -739,6 +739,7 @@ class FileTableModel(QAbstractTableModel):
         self._filter = ""
         self._sort_key = "name"
         self._reverse = False
+        self._dirs_first = True
         self.skipped = 0
         # 切り取り中のパス。薄く描くためだけに使う。ファイルには何の印も付かない。
         self._cut = set()
@@ -780,11 +781,21 @@ class FileTableModel(QAbstractTableModel):
         self._apply()
         self.endResetModel()
 
+    def set_dirs_first(self, on):
+        """False ならフォルダもファイルも区別せず、並べ替えの列だけで並べる。"""
+        if on == self._dirs_first:
+            return
+        self.beginResetModel()
+        self._dirs_first = on
+        self._apply()
+        self.endResetModel()
+
     def _apply(self):
         rows = self._all
         if self._filter:
             rows = [e for e in rows if self._filter in e.name.lower()]
-        self._rows = core.sort_entries(rows, self._sort_key, self._reverse)
+        self._rows = core.sort_entries(
+            rows, self._sort_key, self._reverse, self._dirs_first)
 
     def set_thumb_box(self, box):
         """サムネイルの一辺。0 で無効。切り替えたら描き直す。"""

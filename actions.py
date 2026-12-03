@@ -78,6 +78,27 @@ def validate_name(name):
     return None
 
 
+def new_folder(parent, base="新しいフォルダー"):
+    """parent の中に空のフォルダーを作る。成功したら (パス, None)、失敗したら (None, 理由)。
+
+    名前は Explorer に合わせて「新しいフォルダー」「新しいフォルダー (2)」…と
+    空いている番号を探す。
+    """
+    for n in range(1, 1000):
+        name = base if n == 1 else f"{base} ({n})"
+        path = os.path.join(parent, name)
+        if os.path.lexists(path):
+            continue
+        try:
+            os.mkdir(path)
+        except FileExistsError:
+            continue  # 探してから作るまでの間に取られた
+        except OSError as err:
+            return None, err.strerror or str(err)
+        return path, None
+    return None, "空いている名前が見つかりません"
+
+
 def rename(path, new_name):
     """名前を変える。成功したら (新しいパス, None)、失敗したら (None, 理由)。"""
     reason = validate_name(new_name)

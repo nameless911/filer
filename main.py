@@ -451,7 +451,10 @@ class MainWindow(QMainWindow):
 
         act_refresh = make("最新の情報に更新", self.reload, ("F5", "Ctrl+R"))
         self.act_hidden = make("隠しファイルを表示", self._toggle_hidden, "Ctrl+H", checkable=True)
-        self._menu_actions += [act_refresh, self.act_hidden]
+        # 更新日時順などで、フォルダとファイルを混ぜて並べたいときに切る。
+        self.act_dirs_first = make("フォルダーを先頭にまとめる", self._toggle_dirs_first, checkable=True)
+        self.act_dirs_first.setChecked(True)
+        self._menu_actions += [act_refresh, self.act_hidden, self.act_dirs_first]
 
         sep = QAction(self)
         sep.setSeparator(True)
@@ -861,6 +864,7 @@ class MainWindow(QMainWindow):
             "show_hidden": self._show_hidden,
             "theme": self._theme,
             "sort": [self._sort_key, self._sort_reverse],
+            "dirs_first": self.act_dirs_first.isChecked(),
             "active": self.isActiveWindow(),
         }
 
@@ -892,6 +896,9 @@ class MainWindow(QMainWindow):
             order = (Qt.SortOrder.DescendingOrder if self._sort_reverse
                      else Qt.SortOrder.AscendingOrder)
             self.list.header().setSortIndicator(col, order)
+        if state.get("dirs_first") is False:
+            self.act_dirs_first.setChecked(False)
+            self.model.set_dirs_first(False)
         if isinstance(state.get("icon_step"), int):
             self.icons.set_size_step(state["icon_step"])
         if state.get("view_mode") in ("list", "icons"):
@@ -962,6 +969,9 @@ class MainWindow(QMainWindow):
         else:
             menu.addAction("貼り付け(&P)", self.paste_here)
             menu.addSeparator()
+            create = menu.addMenu("新規作成(&W)")
+            create.addAction("フォルダー(&F)", self.new_folder_here)
+            menu.addSeparator()
             menu.addAction("新しいタブ(&T)", lambda: self.new_tab(self._path))
             menu.addAction("最新の情報に更新(&R)", self.reload)
             menu.addSeparator()
@@ -969,6 +979,24 @@ class MainWindow(QMainWindow):
 
         if not menu.isEmpty():
             menu.exec(view.viewport().mapToGlobal(pos))
+
+    def new_folder_here(self):
+        if not self._path:
+            self.status.setText("ここにはフォルダーを作れません")
+            return
+        path, reason = fileops.new_folder(self._path)
+        if reason:
+            self.status.setText(f"作成できません: {reason}")
+            return
+        self.reload()
+        name = os.path.basename(path)
+        self._select_name(name)
+        # 作ってすぐ名前を付けられるようにする（Explorer と同じ）
+        view = self._current_view()
+        index = view.currentIndex()
+        if index.isValid():
+            self._edit_index(index)
+        self.status.setText(f"フォルダーを作成しました: {name}")
 
     def _properties(self, path):
         reason = osops.properties(path, int(self.winId()))
@@ -1234,6 +1262,10 @@ class MainWindow(QMainWindow):
     def _toggle_hidden(self, checked):
         self._show_hidden = checked
         self.reload()
+
+    def _toggle_dirs_first(self, checked):
+        self.model.set_dirs_first(checked)
+        self._update_status()
 
     # --- 表示の更新 ---------------------------------------------------------
     def _update_address(self):
