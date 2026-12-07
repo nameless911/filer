@@ -139,6 +139,96 @@ def type_name(path, is_dir=False):
     return info.szTypeName if ok else ""
 
 
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", ctypes.c_long),
+        ("biHeight", ctypes.c_long),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", ctypes.c_long),
+        ("biYPelsPerMeter", ctypes.c_long),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+SHGFI_ICON = 0x000000100
+SHGFI_LARGEICON = 0x000000000
+
+
+def shell_icon_bgra(path, size=32):
+    """Explorer が出すのと同じアイコンを、BGRA の生バイト列で返す。失敗したら None。
+
+    実ファイルを指して問い合わせるので、拡張子の関連付けが無くても、
+    アプリ側が持っている個別のアイコン（IconHandler 等）まで拾える。
+    返すのは上から下へ並んだ size×size のストレートアルファ。
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        shell32, gdi32, user32 = ctypes.windll.shell32, ctypes.windll.gdi32, ctypes.windll.user32
+        gdi32.CreateCompatibleDC.restype = wintypes.HANDLE
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HANDLE]
+        gdi32.CreateDIBSection.restype = wintypes.HANDLE
+        gdi32.CreateDIBSection.argtypes = [
+            wintypes.HANDLE, ctypes.c_void_p, wintypes.UINT,
+            ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
+        ]
+        gdi32.SelectObject.restype = wintypes.HANDLE
+        gdi32.SelectObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+        gdi32.DeleteDC.argtypes = [wintypes.HANDLE]
+        user32.DrawIconEx.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_int, wintypes.HANDLE,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT, wintypes.HANDLE, wintypes.UINT,
+        ]
+        user32.DestroyIcon.argtypes = [wintypes.HANDLE]
+        shell32.SHGetFileInfoW.restype = ctypes.c_size_t
+
+        info = SHFILEINFOW()
+        if not shell32.SHGetFileInfoW(
+            os.path.normpath(path), 0, ctypes.byref(info), ctypes.sizeof(info),
+            SHGFI_ICON | SHGFI_LARGEICON,
+        ) or not info.hIcon:
+            return None
+        hicon = info.hIcon
+        bmi = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
+        bits = ctypes.c_void_p()
+        dc = gdi32.CreateCompatibleDC(None)
+        bmp = gdi32.CreateDIBSection(dc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        try:
+            if not bmp or not bits.value:
+                return None
+            old = gdi32.SelectObject(dc, bmp)
+            user32.DrawIconEx(dc, 0, 0, hicon, size, size, 0, None, 3)  # DI_NORMAL
+            data = bytearray(ctypes.string_at(bits.value, size * size * 4))
+            gdi32.SelectObject(dc, old)
+        finally:
+            if bmp:
+                gdi32.DeleteObject(bmp)
+            gdi32.DeleteDC(dc)
+            user32.DestroyIcon(hicon)
+        # 透過情報を持たない古い形式のアイコンは、アルファが全部 0 で返る
+        if not any(data[3::4]):
+            for i in range(3, len(data), 4):
+                if data[i - 3] or data[i - 2] or data[i - 1]:
+                    data[i] = 255
+        else:
+            # DrawIconEx はアルファ premultiplied で返すことがあるので、戻す
+            for i in range(0, len(data), 4):
+                a = data[i + 3]
+                if 0 < a < 255:
+                    data[i] = min(255, data[i] * 255 // a)
+                    data[i + 1] = min(255, data[i + 1] * 255 // a)
+                    data[i + 2] = min(255, data[i + 2] * 255 // a)
+        return bytes(data)
+    except (OSError, AttributeError, ValueError, ctypes.ArgumentError):
+        return None
+
+
 class SHELLEXECUTEINFOW(ctypes.Structure):
     _fields_ = [
         ("cbSize", wintypes.DWORD),

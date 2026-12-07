@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QDrag, QMouseEvent, QPainter, QPixmap
+from PySide6.QtGui import QColor, QCursor, QDrag, QIcon, QImage, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -723,8 +723,22 @@ class IconSource:
         return name
 
     def _lookup(self, path):
+        # まず Explorer と同じ出所（実ファイルへのシェル問い合わせ）。
+        # Qt の標準プロバイダは、アプリ固有の拡張子を汎用アイコンにしてしまう。
+        icon = self._shell_icon(path)
+        if icon is not None:
+            return icon
         icon = self._provider.icon(QFileInfo(path))
         return None if icon.isNull() else icon
+
+    @staticmethod
+    def _shell_icon(path):
+        size = 32
+        data = osops.shell_icon_bgra(path, size)
+        if data is None:
+            return None
+        image = QImage(data, size, size, size * 4, QImage.Format.Format_ARGB32).copy()
+        return QIcon(QPixmap.fromImage(image))
 
 
 class FileTableModel(QAbstractTableModel):
