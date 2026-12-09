@@ -411,6 +411,11 @@ class MainWindow(QMainWindow):
                 self.new_tab(path)
             return True
         if event.type() == QEvent.Type.MouseButtonPress:
+            # この見張りは、アプリ全体に掛けてある（窓の数だけある）。どの窓の操作かを見て、
+            # 自分の窓の中の部品に届いたときだけ処理する。見ないと、あとから開いた窓が、
+            # 別の窓の BTN4/5 まで奪って、その窓の履歴を動かしてしまう。
+            if not isinstance(obj, QWidget) or obj.window() is not self:
+                return super().eventFilter(obj, event)
             button = event.button()
             if button == Qt.MouseButton.BackButton:
                 self.go_back_or_close()
@@ -878,6 +883,8 @@ class MainWindow(QMainWindow):
     def _apply_theme(self):
         self.setStyleSheet(theme.build_qss(self._theme))
         self.model.set_palette(self._theme)
+        self.icons.palette_name = self._theme   # アイコン表示の名前の色（自前で描いているため）
+        self.icons.viewport().update()
 
     def _set_theme(self, name):
         self._theme = name

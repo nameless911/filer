@@ -1082,6 +1082,21 @@ class IconNameDelegate(NameEditDelegate):
         rect.translate(0, -self.pull(opt.fontMetrics))
         return rect
 
+    def _text_color(self, opt, index):
+        """名前の色。スタイルシートで決めた色は、Qt のパレットには入っていない（暗いテーマだと
+        黒い文字になって、背景に溶けて見えなくなる）ので、テーマの色表から直接取る。
+        切り取り中・隠しファイルは、モデルが薄い色を返すので、それを優先する。"""
+        fg = index.data(Qt.ItemDataRole.ForegroundRole)
+        if fg is not None:
+            color = QColor(fg) if not hasattr(fg, "color") else fg.color()
+            if color.isValid():
+                return color
+        p = theme.PALETTES[getattr(self.parent(), "palette_name", theme.DEFAULT_THEME)]
+        if not (opt.state & QStyle.StateFlag.State_Selected):
+            return QColor(p["row_text"])
+        active = bool(opt.state & QStyle.StateFlag.State_Active)
+        return QColor(p["sel_text"] if active else p["sel_inactive_text"])
+
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
@@ -1093,13 +1108,9 @@ class IconNameDelegate(NameEditDelegate):
         bare.features &= ~QStyleOptionViewItem.ViewItemFeature.HasDisplay
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, bare, painter, widget)
 
-        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
-        group = QPalette.ColorGroup.Active if opt.state & QStyle.StateFlag.State_Active \
-            else QPalette.ColorGroup.Inactive
-        role = QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
         painter.save()
         painter.setFont(opt.font)
-        painter.setPen(opt.palette.color(group, role))
+        painter.setPen(self._text_color(opt, index))
         painter.drawText(self._text_rect(opt, widget),
                          int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop), text)
         painter.restore()
