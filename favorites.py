@@ -147,6 +147,35 @@ class Favorites:
         items[ii], items[j] = items[j], items[ii]
         return True
 
+    def move_item(self, path, group, index):
+        """場所を、group の index 番目へ移す（ドラッグ＆ドロップ用）。別のグループでもよい。"""
+        pos = self.find(path)
+        dest = self._group(group)
+        if pos is None or dest is None:
+            return False
+        before = [list(g["items"]) for g in self.groups]
+        gi, ii = pos
+        item = self.groups[gi]["items"].pop(ii)
+        if self.groups[gi] is dest and ii < index:
+            index -= 1          # 自分が抜けた分だけ、位置がずれる
+        index = max(0, min(index, len(dest["items"])))
+        dest["items"].insert(index, item)
+        return before != [list(g["items"]) for g in self.groups]
+
+    def move_group(self, name, before_index):
+        """グループを、いまの before_index 番目のグループの前へ移す（末尾なら len）。"""
+        g = self._group(name)
+        if g is None:
+            return False
+        cur = self.groups.index(g)
+        order = [x["name"] for x in self.groups]
+        self.groups.pop(cur)
+        if cur < before_index:
+            before_index -= 1
+        before_index = max(0, min(before_index, len(self.groups)))
+        self.groups.insert(before_index, g)
+        return order != [x["name"] for x in self.groups]
+
     def add_group(self, name):
         name = (name or "").strip()
         if not name or self._group(name):

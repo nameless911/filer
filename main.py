@@ -10,8 +10,8 @@ import shutil
 import sys
 import uuid
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence, QPainter, QPalette
+from PySide6.QtCore import QByteArray, QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDrag, QFont, QKeySequence, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -93,6 +93,7 @@ def places(favs=None):
             rows.append((True, g["name"], None, {"group": g["name"]}))
             for p in g["items"]:
                 rows.append((False, favorites.label_of(p), p, {"group": g["name"], "path": p}))
+        rows.append((False, "＋ 新しいグループ", None, {"new": True}))   # 押すと、グループを作る
 
     drives = []
     try:
@@ -135,6 +136,104 @@ def _fmt_compact(n: int) -> str:
             return f"{v:.0f} {unit}" if (v >= 10 or unit in ("B", "KB")) else f"{v:.1f} {unit}"
         v /= 1024
     return "?"
+
+
+_FAV_MIME = "application/x-filer-favorite"
+
+
+class SidebarList(QListWidget):
+    """サイドバー。お気に入りの場所とグループの見出しを、ドラッグして並べ替えられる。
+
+    ドラッグできるのは、お気に入りの行とグループの見出しだけ。決まった場所とドライブは動かさない。
+    落とした先は on_drop(元の情報, 落とした先の行 or None, 行の下半分か) で main に伝える。
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.on_drop = None
+        self._press = None        # (押した行, 押した位置)
+        self._line = None         # 落とす位置を示す線の y（無ければ None）
+        self.setAcceptDrops(True)
+
+    @staticmethod
+    def _draggable(item):
+        fav = item.data(_FAV) if item else None
+        return bool(fav) and not fav.get("new") and "group" in fav
+
+    def mousePressEvent(self, event):
+        item = self.itemAt(event.position().toPoint())
+        self._press = (item, event.position().toPoint()) if (
+            event.button() == Qt.MouseButton.LeftButton and self._draggable(item)) else None
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press and event.buttons() & Qt.MouseButton.LeftButton:
+            item, origin = self._press
+            if (event.position().toPoint() - origin).manhattanLength() >= QApplication.startDragDistance():
+                self._press = None
+                self._start_drag(item)
+                return
+        super().mouseMoveEvent(event)
+
+    def _start_drag(self, item):
+        mime = QMimeData()
+        mime.setData(_FAV_MIME, QByteArray(b"1"))
+        self._dragging = item.data(_FAV)
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.setPixmap(self.viewport().grab(self.visualItemRect(item)))
+        drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction)   # 移す動きは、自分で行う
+        self._dragging = None
+        self._line = None
+        self.viewport().update()
+
+    def _target(self, pos):
+        item = self.itemAt(pos)
+        below = bool(item) and pos.y() > self.visualItemRect(item).center().y()
+        return item, below
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(_FAV_MIME):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if not event.mimeData().hasFormat(_FAV_MIME):
+            event.ignore()
+            return
+        pos = event.position().toPoint()
+        item, below = self._target(pos)
+        if item is not None:
+            r = self.visualItemRect(item)
+            self._line = r.bottom() if below else r.top()
+        else:
+            self._line = None
+        self.viewport().update()
+        event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event):
+        self._line = None
+        self.viewport().update()
+
+    def dropEvent(self, event):
+        self._line = None
+        self.viewport().update()
+        if not event.mimeData().hasFormat(_FAV_MIME) or self.on_drop is None:
+            event.ignore()
+            return
+        item, below = self._target(event.position().toPoint())
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self.on_drop(getattr(self, "_dragging", None), item, below)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._line is not None:
+            p = QPainter(self.viewport())
+            p.setPen(QPen(self.palette().color(QPalette.ColorRole.Highlight), 2))
+            p.drawLine(4, self._line, self.viewport().width() - 4, self._line)
+            p.end()
 
 
 class SidebarDelegate(QStyledItemDelegate):
@@ -616,7 +715,9 @@ class MainWindow(QMainWindow):
         split.setHandleWidth(1)
         split.setChildrenCollapsible(False)
 
-        self.sidebar = QListWidget(objectName="Sidebar")
+        self.sidebar = SidebarList(objectName="Sidebar")
+        self.sidebar.on_drop = self._sidebar_drop
+        self.sidebar.itemDoubleClicked.connect(self._on_sidebar_double_click)
         self.sidebar.setMinimumWidth(120)
         self.sidebar.setIconSize(QSize(theme.SIDEBAR_ICON, theme.SIDEBAR_ICON))
         self.sidebar.setSpacing(0)
@@ -768,7 +869,16 @@ class MainWindow(QMainWindow):
                 f.setPointSize(max(theme.FONT_SIZE - 1, 7))
                 item.setFont(f)
                 if fav:
-                    item.setData(_FAV, fav)   # 自分で作ったグループの見出し（右クリックで名前変更など）
+                    # 自分で作ったグループの見出し。選べないが、ドラッグ・ダブルクリック・右クリックはできる
+                    item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    item.setData(_FAV, fav)
+            elif fav and fav.get("new"):
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                item.setData(_FAV, fav)
+                f = item.font()
+                f.setPointSize(max(theme.FONT_SIZE - 1, 7))
+                item.setFont(f)
+                item.setForeground(QColor(theme.PALETTES[self._theme]["side_head"]))
             else:
                 item.setData(Qt.ItemDataRole.UserRole, path)
                 if fav:
@@ -865,6 +975,45 @@ class MainWindow(QMainWindow):
             self._refresh_sidebars()
             self.status.setText(f"グループを外しました: {name}（フォルダは消えていません）")
 
+    def _on_sidebar_double_click(self, item):
+        """グループの見出しをダブルクリックすると、名前を変えられる。"""
+        fav = item.data(_FAV)
+        if fav and "path" not in fav and not fav.get("new"):
+            self._rename_group(fav["group"])
+
+    def _sidebar_drop(self, src, target, below):
+        """サイドバーの中でのドラッグ＆ドロップ。お気に入りと、グループの並べ替え。"""
+        if not src:
+            return
+        tgt = target.data(_FAV) if target is not None else None
+        names = FAVORITES.group_names()
+        if "path" in src:                                   # 場所を動かす
+            if target is None:
+                if not names:
+                    return
+                group, index = names[-1], len(FAVORITES.groups[-1]["items"])
+            elif not tgt or tgt.get("new"):
+                return                                      # 決まった場所・ドライブの上には置けない
+            elif "path" in tgt:
+                gi, ii = FAVORITES.find(tgt["path"])
+                group, index = tgt["group"], ii + (1 if below else 0)
+            else:
+                group, index = tgt["group"], 0              # 見出しに落とすと、そのグループの先頭
+            changed = FAVORITES.move_item(src["path"], group, index)
+        else:                                               # グループを動かす
+            if target is None or tgt is None:
+                to = len(names) if target is None else None
+            elif tgt.get("new"):
+                to = len(names)
+            else:
+                gi = names.index(tgt["group"])
+                to = gi if "path" not in tgt else gi + 1    # 見出しなら、その前。行なら、そのグループの後
+            if to is None:
+                return
+            changed = FAVORITES.move_group(src["group"], to)
+        if changed and self._save_favorites():
+            self._refresh_sidebars()
+
     def _move_fav_to_group(self, path, group):
         if FAVORITES.move_to_group(path, group) and self._save_favorites():
             self._refresh_sidebars()
@@ -891,15 +1040,15 @@ class MainWindow(QMainWindow):
         path = item.data(Qt.ItemDataRole.UserRole)
         fav = item.data(_FAV)
         if path is None:
-            if fav:   # 自分で作ったグループの見出し
+            menu = QMenu(self)
+            if fav and "group" in fav:   # 自分で作ったグループの見出し
                 group = fav["group"]
-                menu = QMenu(self)
                 menu.addAction("グループ名を変更…", lambda: self._rename_group(group))
-                menu.addAction("グループを外す", lambda: self._remove_group(group))
+                menu.addAction("グループを削除", lambda: self._remove_group(group))
                 menu.addSeparator()
-                menu.addAction("新しいグループ…", self._new_group)
-                menu.exec(gpos)
-            return   # 組み込みの見出し行は無視する
+            menu.addAction("新しいグループ…", self._new_group)
+            menu.exec(gpos)
+            return
 
         menu = QMenu(self)
         menu.addAction("新しいタブで開く", lambda: self.new_tab(path))
@@ -1518,7 +1667,11 @@ class MainWindow(QMainWindow):
         return False
 
     def _on_place_clicked(self, item):
-        """Ctrl+クリックなら新しいタブで開く。"""
+        """Ctrl+クリックなら新しいタブで開く。「＋ 新しいグループ」なら、グループを作る。"""
+        fav = item.data(_FAV)
+        if fav and fav.get("new"):
+            self._new_group()
+            return
         path = item.data(Qt.ItemDataRole.UserRole)
         if path and QApplication.keyboardModifiers() == Qt.KeyboardModifier.ControlModifier:
             self.new_tab(path)
