@@ -93,7 +93,6 @@ def places(favs=None):
             rows.append((True, g["name"], None, {"group": g["name"]}))
             for p in g["items"]:
                 rows.append((False, favorites.label_of(p), p, {"group": g["name"], "path": p}))
-        rows.append((False, "＋ 新しいグループ", None, {"new": True}))   # 押すと、グループを作る
 
     drives = []
     try:
@@ -158,7 +157,7 @@ class SidebarList(QListWidget):
     @staticmethod
     def _draggable(item):
         fav = item.data(_FAV) if item else None
-        return bool(fav) and not fav.get("new") and "group" in fav
+        return bool(fav) and "group" in fav
 
     def mousePressEvent(self, event):
         item = self.itemAt(event.position().toPoint())
@@ -872,13 +871,6 @@ class MainWindow(QMainWindow):
                     # 自分で作ったグループの見出し。選べないが、ドラッグ・ダブルクリック・右クリックはできる
                     item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                     item.setData(_FAV, fav)
-            elif fav and fav.get("new"):
-                item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                item.setData(_FAV, fav)
-                f = item.font()
-                f.setPointSize(max(theme.FONT_SIZE - 1, 7))
-                item.setFont(f)
-                item.setForeground(QColor(theme.PALETTES[self._theme]["side_head"]))
             else:
                 item.setData(Qt.ItemDataRole.UserRole, path)
                 if fav:
@@ -978,7 +970,7 @@ class MainWindow(QMainWindow):
     def _on_sidebar_double_click(self, item):
         """グループの見出しをダブルクリックすると、名前を変えられる。"""
         fav = item.data(_FAV)
-        if fav and "path" not in fav and not fav.get("new"):
+        if fav and "path" not in fav:
             self._rename_group(fav["group"])
 
     def _sidebar_drop(self, src, target, below):
@@ -992,7 +984,7 @@ class MainWindow(QMainWindow):
                 if not names:
                     return
                 group, index = names[-1], len(FAVORITES.groups[-1]["items"])
-            elif not tgt or tgt.get("new"):
+            elif not tgt:
                 return                                      # 決まった場所・ドライブの上には置けない
             elif "path" in tgt:
                 gi, ii = FAVORITES.find(tgt["path"])
@@ -1003,8 +995,6 @@ class MainWindow(QMainWindow):
         else:                                               # グループを動かす
             if target is None or tgt is None:
                 to = len(names) if target is None else None
-            elif tgt.get("new"):
-                to = len(names)
             else:
                 gi = names.index(tgt["group"])
                 to = gi if "path" not in tgt else gi + 1    # 見出しなら、その前。行なら、そのグループの後
@@ -1066,6 +1056,7 @@ class MainWindow(QMainWindow):
         if self._is_ejectable(path, item.data(_DRIVE_INFO)):
             menu.addAction("取り外す", lambda: self._eject(path))
         menu.addSeparator()
+        menu.addAction("新しいグループ…", self._new_group)
         menu.addAction("プロパティ", lambda: osops.properties(
             path, int(self.winId())
         ))
@@ -1667,11 +1658,7 @@ class MainWindow(QMainWindow):
         return False
 
     def _on_place_clicked(self, item):
-        """Ctrl+クリックなら新しいタブで開く。「＋ 新しいグループ」なら、グループを作る。"""
-        fav = item.data(_FAV)
-        if fav and fav.get("new"):
-            self._new_group()
-            return
+        """Ctrl+クリックなら新しいタブで開く。"""
         path = item.data(Qt.ItemDataRole.UserRole)
         if path and QApplication.keyboardModifiers() == Qt.KeyboardModifier.ControlModifier:
             self.new_tab(path)
