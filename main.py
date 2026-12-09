@@ -665,6 +665,13 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self._sort_key, self._sort_reverse = "name", False
 
+        # 文字を入力しない部品は、日本語入力（IME）を受け付けない設定にする。
+        # 一覧の部品は既定で IME を受け付けるので、IME がオンだと、ショートカットのキーが
+        # 先に IME に渡って、取れなくなる。入力欄（アドレス・絞り込み・名前の編集）は別の部品で、
+        # 自分で IME を使えるまま。
+        for w in (self, root, self.list, self.icons, self.sidebar, self.tabbar, self.views):
+            w.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, False)
+
     def _fill_sidebar(self):
         self.sidebar.clear()
         for is_head, label, path, fav in places(FAVORITES):

@@ -1066,7 +1066,25 @@ class IconNameDelegate(NameEditDelegate):
         return QSize(grid.width() - theme.ICON_SPACING * 2, grid.height() - theme.ICON_SPACING * 2)
 
 
-class FileView(QTreeView):
+class _NoIME:
+    """日本語入力（IME）を受け付けない一覧にする。
+
+    一覧の部品は、Qt が既定で IME を受け付け、フォーカスのたびに戻す。
+    IME がオンだとキーが先に IME に渡って、ショートカットが取れなくなる。
+    ここで「入力は受け付けない」と答え続ける（名前の編集の入力欄は別の部品なので、IME が使える）。
+    """
+
+    def inputMethodQuery(self, query):
+        if query == Qt.InputMethodQuery.ImEnabled:
+            return False
+        return super().inputMethodQuery(query)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, False)
+
+
+class FileView(_NoIME, QTreeView):
     """列つきの一覧。Explorer の詳細表示に相当する。"""
 
     def __init__(self, on_activate, on_back, on_middle=None,
@@ -1146,7 +1164,7 @@ class FileView(QTreeView):
         _dnd_drop(self, event, self._on_drop)
 
 
-class IconView(QListView):
+class IconView(_NoIME, QListView):
     """アイコン表示。同じモデルの 0 列目だけを並べる。"""
 
     icon_size_changed = Signal(int)
