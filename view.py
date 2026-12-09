@@ -1079,7 +1079,15 @@ class IconNameDelegate(NameEditDelegate):
         rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, widget)
         margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, opt, widget) + 1
         rect = rect.adjusted(margin, 0, -margin, 0)
-        rect.translate(0, -self.pull(opt.fontMetrics))
+        # 起点は、アイコンの下端。Qt が決める文字欄の位置は、アイコンが大きいと、アイコンの裏に
+        # 回り込むことがあるので、そこから半行ぶん寄せるのではなく、アイコンの下端から数える。
+        # 隙間は、Qt の既定の隙間から半行ぶん詰めた値。ただし、アイコンの下端より上には行かない。
+        icon = QRect(opt.rect.left(), opt.rect.top(), opt.rect.width(), opt.rect.height())
+        deco = style.subElementRect(QStyle.SubElement.SE_ItemViewItemDecoration, opt, widget)
+        bottom = deco.bottom() if deco.isValid() else icon.top() + opt.decorationSize.height()
+        bottom = min(bottom, icon.top() + opt.decorationSize.height() + 4)
+        gap = max(1, rect.top() - bottom - self.pull(opt.fontMetrics))
+        rect.moveTop(bottom + gap)
         return rect
 
     def _text_color(self, opt, index):
@@ -1401,6 +1409,9 @@ class IconView(_NoIME, QListView):
             # 文字欄の高さを Qt に実測させ、need 行ぶんに足りない分だけ升目を伸ばす。
             # 足りないと Qt が最後に入る行で残りをまとめて省略してしまう。
             height += max(0, need * fm.lineSpacing() - self._text_height(width, height))
+        # 名前はアイコンの下端から数えて置く（IconNameDelegate._text_rect）ので、
+        # その行数ぶんが、必ず升目に収まる高さにする。収まらないと、最終行が切れる。
+        height = max(height, theme.ICON_SPACING * 2 + size + 5 + need * fm.lineSpacing() + 4)
         grid = QSize(width, height)
         if grid != self.gridSize():
             self.setGridSize(grid)
