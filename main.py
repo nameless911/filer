@@ -1029,19 +1029,30 @@ class MainWindow(QMainWindow):
         if len(self._tabs) == 1:
             self.close()  # 最後の一枚を閉じたら窓ごと閉じる（Chrome と同じ）
             return
-        self._closed.append(self._tabs[index])
+        state = self._tabs[index]
+        state["at"] = index          # 戻すときに、元の位置へ入れるため
+        self._closed.append(state)
+        del self._closed[:-20]       # 控えは新しい 20 枚まで
         del self._tabs[index]
         self.tabbar.removeTab(index)
         refresh_chaos()
 
     def reopen_tab(self):
-        if not self._closed:
+        """Ctrl+Shift+T：最後に閉じたタブを、元の位置に、履歴ごと戻す。"""
+        # 閉じたあとで消えたフォルダーは飛ばして、開ける最新のものを探す
+        while self._closed:
+            state = self._closed.pop()
+            if os.path.isdir(state["path"]):
+                break
+        else:
+            self.status.setText("戻せる閉じたタブがありません")
             return
-        state = self._closed.pop()
-        self._tabs.append(state)
-        idx = self.tabbar.addTab(self._tab_icon(state["path"]), self._tab_label(state["path"]))
+        at = max(0, min(state.pop("at", len(self._tabs)), len(self._tabs)))
+        self._tabs.insert(at, state)
+        idx = self.tabbar.insertTab(at, self._tab_icon(state["path"]), self._tab_label(state["path"]))
         self.tabbar.setTabToolTip(idx, state["path"])
         self.tabbar.setCurrentIndex(idx)
+        refresh_chaos()
 
     # --- 窓をまたぐタブの移動 -----------------------------------------------
     def new_window(self):
