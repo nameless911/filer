@@ -10,7 +10,7 @@ import shutil
 import sys
 import uuid
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence, QPainter, QPalette
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 import actions as fileops
 import appicon
+import categg
 import control
 import favorites
 import kokoyade
@@ -400,6 +401,8 @@ class MainWindow(QMainWindow):
         self.btn_max.setText("❐" if self.isMaximized() else "□")
 
     def eventFilter(self, obj, event):
+        if getattr(self, "_cat", None) is not None and obj in (self.status, self._cat_root):
+            self._cat_event(obj, event)
         if (
             obj is self.sidebar.viewport()
             and event.type() == QEvent.Type.MouseButtonRelease
@@ -669,6 +672,7 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(root)
         self._sort_key, self._sort_reverse = "name", False
+        self._build_cat(root)
 
         # 文字を入力しない部品は、日本語入力（IME）を受け付けない設定にする。
         # 一覧の部品は既定で IME を受け付けるので、IME がオンだと、ショートカットのキーが
@@ -676,6 +680,71 @@ class MainWindow(QMainWindow):
         # 自分で IME を使えるまま。
         for w in (self, root, self.list, self.icons, self.sidebar, self.tabbar, self.views):
             w.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, False)
+
+    # --- イースターエッグ：下のバーの左端か右端を押し続けると、猫が出てくる ----------------
+    CAT_HOLD_MS = 500
+    CAT_EDGE = 0.18      # バーの幅の、左右この割合が「端」
+
+    def _build_cat(self, root):
+        self._cat_root = root
+        self._cat = categg.CatLayer(root, self._cat_items, lambda: QRectF(self.status.geometry()))
+        self._cat.setGeometry(root.rect())
+        self._cat_side = None
+        self._cat_timer = QTimer(self)
+        self._cat_timer.setSingleShot(True)
+        self._cat_timer.setInterval(self.CAT_HOLD_MS)
+        self._cat_timer.timeout.connect(lambda: self._cat.start(self._cat_side))
+        self.status.installEventFilter(self)
+        root.installEventFilter(self)
+        for view in (self.list, self.icons):
+            view.verticalScrollBar().valueChanged.connect(self._cat.refresh)
+        for sig in (self.model.modelReset, self.model.layoutChanged):
+            sig.connect(self._cat.refresh)
+        if self._cat.has_prints():
+            self._cat.show()
+            self._cat.raise_()
+
+    def _cat_items(self):
+        """画面に見えているファイルの [{path, name, rect}]（猫の層の座標）。"""
+        view, model, root = self._current_view(), self.model, self._cat_root
+        vp = view.viewport()
+        n = model.rowCount()
+        if not n:
+            return []
+        first = 0
+        for pt in (QPoint(6, 6), QPoint(vp.width() // 2, 6), QPoint(6, 24)):
+            row = view.indexAt(pt).row()
+            if row >= 0:
+                first = row
+                break
+        out = []
+        for row in range(first, n):
+            r = view.visualRect(model.index(row, 0))
+            if r.top() > vp.height():
+                break
+            e = model.entry(row)
+            if e is None or not r.isValid() or not vp.rect().intersects(r):
+                continue
+            tl = vp.mapTo(root, r.topLeft())
+            out.append({"path": e.path, "name": e.name,
+                        "rect": QRectF(tl.x(), tl.y(), r.width(), r.height())})
+        return out
+
+    def _cat_event(self, obj, event):
+        """バー（ステータス欄）の押し続けを見る。戻り値は、イベントを食ったか。"""
+        t = event.type()
+        if obj is self._cat_root and t == QEvent.Type.Resize:
+            self._cat.setGeometry(self._cat_root.rect())
+        elif obj is self.status:
+            if t == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                x, w = event.position().x(), max(1, self.status.width())
+                if x < w * self.CAT_EDGE or x > w * (1 - self.CAT_EDGE):
+                    self._cat_side = "L" if x < w / 2 else "R"
+                    self._cat_timer.start()
+            elif t == QEvent.Type.MouseButtonRelease:
+                self._cat_timer.stop()
+                self._cat.stop()
+        return False
 
     def _fill_sidebar(self):
         self.sidebar.clear()
@@ -1163,6 +1232,10 @@ class MainWindow(QMainWindow):
             menu.addAction("最新の情報に更新(&R)", self.reload)
             menu.addSeparator()
             menu.addAction("プロパティ(&R)", lambda: self._properties(self._path))
+
+        if self._cat.has_prints():
+            menu.addSeparator()
+            menu.addAction("猫の足跡を消す", self._cat.clear_prints)
 
         if not menu.isEmpty():
             menu.exec(view.viewport().mapToGlobal(pos))

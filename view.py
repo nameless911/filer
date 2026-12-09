@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QDrag, QIcon, QImage, QMouseEvent, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QColor, QCursor, QDrag, QIcon, QImage, QMouseEvent, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -1111,9 +1111,11 @@ class IconNameDelegate(NameEditDelegate):
         painter.save()
         painter.setFont(opt.font)
         painter.setPen(self._text_color(opt, index))
-        painter.drawText(self._text_rect(opt, widget),
-                         int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop), text)
+        rect = self._text_rect(opt, widget)
+        painter.drawText(rect, int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop), text)
         painter.restore()
+        if hasattr(self.parent(), "text_rects"):
+            self.parent().text_rects[index.row()] = rect   # 全部表示の重ね描きが使う
 
     def updateEditorGeometry(self, editor, option, index):
         opt = QStyleOptionViewItem(option)
@@ -1250,6 +1252,9 @@ class IconView(_NoIME, QListView):
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.setSpacing(theme.ICON_SPACING)
         self.text_lines = 1
+        self.text_rects = {}       # 行番号 → 名前を描いた四角（IconNameDelegate が埋める）
+        self._hover_row = -1
+        self.setMouseTracking(True)
         self._apply_icon_size()
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -1273,6 +1278,62 @@ class IconView(_NoIME, QListView):
         if _middle_handled(self, event, self._on_middle):
             return
         super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        row = self.indexAt(event.position().toPoint()).row()
+        if row != self._hover_row:
+            self._hover_row = row
+            self.viewport().update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if self._hover_row != -1:
+            self._hover_row = -1
+            self.viewport().update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self._paint_full_names()
+
+    def _paint_full_names(self):
+        """省略された名前を、選択中かカーソルが乗っている間だけ、全部重ねて表示する。"""
+        model = self.model()
+        if model is None or not self.text_rects:
+            return
+        rows = []
+        if self._hover_row >= 0:
+            rows.append(self._hover_row)
+        selected = [i.row() for i in self.selectionModel().selectedIndexes()]
+        if len(selected) <= 4:      # たくさん選んだときは、重なって読めなくなるので出さない
+            rows += [r for r in selected if r not in rows]
+        if not rows:
+            return
+        fm = self.fontMetrics()
+        text_w = self.gridSize().width() - theme.ICON_TEXT_MARGIN
+        p = theme.PALETTES[getattr(self, "palette_name", theme.DEFAULT_THEME)]
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(self.font())
+        for row in rows:
+            rect = self.text_rects.get(row)
+            if rect is None or not self.visualRect(model.index(row, 0)).isValid():
+                continue
+            name = model.index(row, 0).data(Qt.ItemDataRole.DisplayRole) or ""
+            full = wrap_name(name, fm, text_w, theme.ICON_FULL_NAME_MAX_LINES)
+            if full == wrap_name(name, fm, text_w, theme.ICON_TEXT_MAX_LINES):
+                continue            # 省略されていないので、重ねる必要がない
+            box = QRect(rect.left() - 3, rect.top() - 1, rect.width() + 6,
+                        len(full) * fm.lineSpacing() + 4)
+            selected_now = row in selected
+            painter.setPen(QPen(QColor(p["row_dim"]), 1))
+            painter.setBrush(QColor(p["sel_top"] if selected_now else p["row_bg"]))
+            painter.drawRoundedRect(box, 4, 4)
+            painter.setPen(QColor(p["sel_text"] if selected_now else p["row_text"]))
+            painter.drawText(QRect(rect.left(), rect.top(), rect.width(), box.height()),
+                             int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop),
+                             "\n".join(full))
+        painter.end()
 
     def dragEnterEvent(self, event):
         _dnd_enter(self, event, self._on_hover)
