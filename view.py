@@ -511,6 +511,7 @@ class BreadcrumbBar(QWidget):
 
     pathChosen = Signal(str)
     pathChosenNewTab = Signal(str)  # Ctrl+クリックと中クリック
+    pathContext = Signal(str, QPoint)  # 右クリック（その階層のパスと、画面上の位置）
     editRequested = Signal()
 
     def __init__(self, parent=None):
@@ -546,6 +547,9 @@ class BreadcrumbBar(QWidget):
             seg.setToolTip(full)
             seg.clicked.connect(lambda _=False, f=full: self._chosen(f))
             seg.middleClicked.connect(lambda f=full: self.pathChosenNewTab.emit(f))
+            seg.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            seg.customContextMenuRequested.connect(
+                lambda pos, f=full, b=seg: self.pathContext.emit(f, b.mapToGlobal(pos)))
             sep = _CrumbButton("›", "CrumbSep", 6)
             sep.setAutoRaise(True)
             sep.clicked.connect(lambda _=False, i=i, b=sep: self._show_children(i, b))
@@ -616,6 +620,10 @@ class BreadcrumbBar(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.editRequested.emit()
             return
+        if event.button() == Qt.MouseButton.RightButton and self._parts:
+            # 余白の右クリックは、いまのフォルダ（一番右の階層）として扱う
+            self.pathContext.emit(self._parts[-1][1], event.globalPosition().toPoint())
+            return
         super().mousePressEvent(event)
 
 
@@ -627,6 +635,7 @@ class AddressBar(QStackedWidget):
 
     pathChosen = Signal(str)
     pathChosenNewTab = Signal(str)
+    pathContext = Signal(str, QPoint)
     editStarted = Signal()
 
     def __init__(self, parent=None):
@@ -638,6 +647,7 @@ class AddressBar(QStackedWidget):
         self.addWidget(self.edit)
         self.crumbs.pathChosen.connect(self.pathChosen)
         self.crumbs.pathChosenNewTab.connect(self.pathChosenNewTab)
+        self.crumbs.pathContext.connect(self.pathContext)
         self.crumbs.editRequested.connect(self.begin_edit)
         self.edit.installEventFilter(self)
 
@@ -690,8 +700,29 @@ class IconSource:
         self._by_ext = {}
         self._type_by_ext = {}
         self._dir_type = osops.type_name(os.sep, is_dir=True) or "フォルダー"
-        self._folder = self._provider.icon(QFileIconProvider.IconType.Folder)
         self._file = self._provider.icon(QFileIconProvider.IconType.File)
+        self._px = 32          # いま描く大きさ。フォルダも、ファイルも、同じ大きさの絵を使う
+        self._folder = self._make_folder()
+
+    def set_target(self, px):
+        """アイコン表示の大きさに合わせて、絵を引き直す。変わったら True（描き直しが要る）。
+
+        フォルダ（Qt が大きい絵を持っている）とファイル（シェルの 32px 一枚）で、
+        拡大したときに大きさが食い違わないよう、全部を同じ大きさで引く。
+        """
+        px = max(16, int(px))
+        if px == self._px:
+            return False
+        self._px = px
+        self._by_ext.clear()
+        self._folder = self._make_folder()
+        return True
+
+    def _make_folder(self):
+        # 普通のフォルダを 1 つ引いて、全部のフォルダに使う（中身ごとの絵は引かない）
+        import tempfile
+        icon = self._shell_icon(tempfile.gettempdir(), self._px)
+        return icon if icon is not None else self._provider.icon(QFileIconProvider.IconType.Folder)
 
     def for_entry(self, e):
         if e.is_dir:
@@ -705,9 +736,13 @@ class IconSource:
             self._by_ext[ext] = icon
         return icon
 
+    def folder_icon(self):
+        """汎用のフォルダの絵。つながっていない場所（NAS など）にも使える（シェルに問い合わせない）。"""
+        return self._folder
+
     def for_path(self, path):
-        """サイドバー用。項目数が少ないので毎回引いてよい。"""
-        return self._lookup(path) or self._folder
+        """サイドバー用。項目数が少ないので毎回引いてよい。小さく使うので 32px で引く。"""
+        return self._lookup(path, 32) or self._folder
 
     def type_for(self, e):
         """「PDF ファイル」等の種類名。Explorer の「種類」列と同じ出所。"""
@@ -722,22 +757,35 @@ class IconSource:
             self._type_by_ext[ext] = name
         return name
 
-    def _lookup(self, path):
+    def _lookup(self, path, px=None):
         # まず Explorer と同じ出所（実ファイルへのシェル問い合わせ）。
         # Qt の標準プロバイダは、アプリ固有の拡張子を汎用アイコンにしてしまう。
-        icon = self._shell_icon(path)
+        icon = self._shell_icon(path, px or self._px)
         if icon is not None:
             return icon
         icon = self._provider.icon(QFileInfo(path))
         return None if icon.isNull() else icon
 
     @staticmethod
-    def _shell_icon(path):
-        size = 32
-        data = osops.shell_icon_bgra(path, size)
-        if data is None:
-            return None
-        image = QImage(data, size, size, size * 4, QImage.Format.Format_ARGB32).copy()
+    def _shell_icon(path, px=32):
+        """px の大きさの絵を返す。シェルの 32 / 48 / 256 のうち、足りる一番近い大きさで引いて縮める。"""
+        native = 32 if px <= 32 else 48 if px <= 48 else 256
+        data = None
+        for n in (native, 48, 32):
+            if n > native:
+                continue
+            data = osops.shell_icon_bgra(path, n)
+            if data is None:
+                return None
+            # 大きい絵を持たないアイコンは、枠の左上に小さく置かれて返る（下半分が空）。
+            # その場合は、一つ小さい版を引いて拡大する。
+            if n == 32 or any(data[(n // 2) * n * 4 + 3::4]):
+                native = n
+                break
+        image = QImage(data, native, native, native * 4, QImage.Format.Format_ARGB32).copy()
+        if native != px and px >= 16:
+            image = image.scaled(px, px, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
         return QIcon(QPixmap.fromImage(image))
 
 
@@ -1008,6 +1056,9 @@ class IconNameDelegate(NameEditDelegate):
         width = view.gridSize().width() - theme.ICON_TEXT_MARGIN
         lines = wrap_name(option.text, option.fontMetrics, width, view.text_lines)
         option.text = "\n".join(lines)
+        # 升目の高さは「一番長い名前の行数」に合わせてある。文字欄を上下中央にすると、
+        # 短い名前ほどアイコンから離れて見えるので、アイコンの真下から始める（上揃え）。
+        option.displayAlignment = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
 
     def sizeHint(self, option, index):
         view = self.parent()

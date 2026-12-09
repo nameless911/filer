@@ -157,6 +157,49 @@ class _BITMAPINFOHEADER(ctypes.Structure):
 
 SHGFI_ICON = 0x000000100
 SHGFI_LARGEICON = 0x000000000
+SHGFI_SYSICONINDEX = 0x000004000
+
+# size に応じて引く、システムのイメージリストの種類。32 は SHGFI_LARGEICON と同じ。
+_SHIL_BY_SIZE = {48: 2, 256: 4}   # EXTRALARGE、JUMBO
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+
+def _big_hicon(path, size):
+    """48 / 256 px のアイコンを、システムのイメージリストから取る。取れなければ 0。
+
+    SHGFI_LARGEICON は 32px までしか返さない。大きく表示するとき、これを引き伸ばすと
+    ぼやけるうえ、Qt は元より大きくしないので小さいまま残る。
+    """
+    shil = _SHIL_BY_SIZE.get(size)
+    if shil is None:
+        return 0
+    shell32 = ctypes.windll.shell32
+    info = SHFILEINFOW()
+    if not shell32.SHGetFileInfoW(os.path.normpath(path), 0, ctypes.byref(info),
+                                  ctypes.sizeof(info), SHGFI_SYSICONINDEX):
+        return 0
+    import uuid
+    iid = _GUID.from_buffer_copy(uuid.UUID("46EB5926-582E-4017-9FDF-E8998DAA0950").bytes_le)
+    shell32.SHGetImageList.argtypes = [ctypes.c_int, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+    shell32.SHGetImageList.restype = ctypes.c_long
+    il = ctypes.c_void_p()
+    if shell32.SHGetImageList(shil, ctypes.byref(iid), ctypes.byref(il)) != 0 or not il.value:
+        return 0
+    vtbl = ctypes.cast(il, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    get_icon = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_int, ctypes.c_uint,
+                                  ctypes.POINTER(wintypes.HANDLE))(vtbl[10])
+    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+    h = wintypes.HANDLE()
+    try:
+        if get_icon(il, info.iIcon, 0, ctypes.byref(h)) != 0:
+            return 0
+        return h.value or 0
+    finally:
+        release(il)
 
 
 def shell_icon_bgra(path, size=32):
@@ -164,6 +207,7 @@ def shell_icon_bgra(path, size=32):
 
     実ファイルを指して問い合わせるので、拡張子の関連付けが無くても、
     アプリ側が持っている個別のアイコン（IconHandler 等）まで拾える。
+    size は 32 / 48 / 256 のどれか（それ以外は 32 の絵を size に描く）。
     返すのは上から下へ並んだ size×size のストレートアルファ。
     """
     if not IS_WINDOWS:
@@ -188,13 +232,15 @@ def shell_icon_bgra(path, size=32):
         user32.DestroyIcon.argtypes = [wintypes.HANDLE]
         shell32.SHGetFileInfoW.restype = ctypes.c_size_t
 
-        info = SHFILEINFOW()
-        if not shell32.SHGetFileInfoW(
-            os.path.normpath(path), 0, ctypes.byref(info), ctypes.sizeof(info),
-            SHGFI_ICON | SHGFI_LARGEICON,
-        ) or not info.hIcon:
-            return None
-        hicon = info.hIcon
+        hicon = _big_hicon(path, size)
+        if not hicon:
+            info = SHFILEINFOW()
+            if not shell32.SHGetFileInfoW(
+                os.path.normpath(path), 0, ctypes.byref(info), ctypes.sizeof(info),
+                SHGFI_ICON | SHGFI_LARGEICON,
+            ) or not info.hIcon:
+                return None
+            hicon = info.hIcon
         bmi = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
         bits = ctypes.c_void_p()
         dc = gdi32.CreateCompatibleDC(None)

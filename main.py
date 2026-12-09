@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QInputDialog,
     QMenu,
     QSplitter,
     QStackedWidget,
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
 import actions as fileops
 import appicon
 import control
+import favorites
 import kokoyade
 import model as core
 import osops
@@ -65,10 +67,14 @@ def _drive_type(drive: str) -> int:
         return 3
 
 
-def places():
-    """サイドバーに出す行。(見出しか, 表示名, パス) で返す。"""
+def places(favs=None):
+    """サイドバーに出す行。(見出しか, 表示名, パス, お気に入りの情報) で返す。
+
+    favs（favorites.Favorites）があれば、「場所」の次に、足した場所をグループごとに並べる。
+    お気に入りの情報は、お気に入りの行だけ {"group": グループ名, "path": パス}（見出しは path 無し）。
+    """
     home = os.path.expanduser("~")
-    rows = [(True, "場所", None)]
+    rows = [(True, "場所", None, None)]
     for label, sub in (
         ("デスクトップ", "Desktop"),
         ("ドキュメント", "Documents"),
@@ -77,7 +83,15 @@ def places():
     ):
         path = os.path.join(home, sub) if sub else home
         if os.path.isdir(path):
-            rows.append((False, label, path))
+            rows.append((False, label, path, None))
+
+    # 足した場所（グループごと）。消えた場所や、つながっていない NAS も、そのまま見せる
+    # （存在を調べに行くと、つながっていないときに止まる）。開けないときは移動の側が断る。
+    if favs is not None:
+        for g in favs.groups:
+            rows.append((True, g["name"], None, {"group": g["name"]}))
+            for p in g["items"]:
+                rows.append((False, favorites.label_of(p), p, {"group": g["name"], "path": p}))
 
     drives = []
     try:
@@ -91,22 +105,23 @@ def places():
         (removable if _drive_type(d) == 2 else fixed).append(d)
 
     if fixed:
-        rows.append((True, "ドライブ", None))
+        rows.append((True, "ドライブ", None, None))
         for d in fixed:
-            rows.append((False, d.rstrip("\\") or d, d))
+            rows.append((False, d.rstrip("\\") or d, d, None))
 
     if removable:
-        rows.append((True, "リムーバブル", None))
+        rows.append((True, "リムーバブル", None, None))
         for d in removable:
             lbl = _volume_label(d)
             letter = d.rstrip("\\") or d
             display = f"{lbl}  ({letter})" if lbl else letter
-            rows.append((False, display, d))
+            rows.append((False, display, d, None))
 
     return rows
 
 
 _DRIVE_INFO = Qt.ItemDataRole.UserRole + 1   # disk_info dict を格納するロール
+_FAV = Qt.ItemDataRole.UserRole + 2          # お気に入りの行の情報（グループ名とパス）を格納するロール
 
 
 def _fmt_compact(n: int) -> str:
@@ -215,6 +230,9 @@ class SidebarDelegate(QStyledItemDelegate):
 
 # 開いている窓を保持する。参照を捨てると Python に回収されて窓が消える。
 WINDOWS = []
+
+# サイドバーに足した場所。窓ごとではなく、アプリ全体で 1 組。
+FAVORITES = favorites.Favorites()
 
 # 窓から窓へ移動中のタブの控え。ドラッグの間だけここに置く。
 PENDING_TABS = {}
@@ -563,6 +581,7 @@ class MainWindow(QMainWindow):
         self.addressbar = ui.AddressBar()
         self.addressbar.pathChosen.connect(self._goto_crumb)
         self.addressbar.pathChosenNewTab.connect(lambda path: self.new_tab(path))
+        self.addressbar.pathContext.connect(self._address_ctx_menu)
         self.address = self.addressbar.edit
         # 全選択の状態から貼り付けても「貼り付け」と判定されるよう、長さを 0 から数える
         self.addressbar.editStarted.connect(lambda: setattr(self, "_address_len", 0))
@@ -648,40 +667,172 @@ class MainWindow(QMainWindow):
 
     def _fill_sidebar(self):
         self.sidebar.clear()
-        for is_head, label, path in places():
+        for is_head, label, path, fav in places(FAVORITES):
             item = QListWidgetItem(label)
             if is_head:
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
                 f = item.font()
                 f.setPointSize(max(theme.FONT_SIZE - 1, 7))
                 item.setFont(f)
+                if fav:
+                    item.setData(_FAV, fav)   # 自分で作ったグループの見出し（右クリックで名前変更など）
             else:
                 item.setData(Qt.ItemDataRole.UserRole, path)
-                item.setIcon(self.model.icons.for_path(path))
+                if fav:
+                    # お気に入りは、つながっていない場所もあり得る。シェルに絵を問い合わせると止まるので、
+                    # 汎用のフォルダの絵を使う。
+                    item.setData(_FAV, fav)
+                    item.setIcon(self.model.icons.folder_icon())
+                    item.setToolTip(path)
+                else:
+                    item.setIcon(self.model.icons.for_path(path))
                 # ドライブルート（例: "C:\\"）にはディスク情報を付加する
-                if path and len(os.path.splitdrive(path)[1].rstrip("\\/")) == 0:
+                if not fav and path and len(os.path.splitdrive(path)[1].rstrip("\\/")) == 0:
                     info = osops.disk_info(path)
                     item.setData(_DRIVE_INFO, info)
                     item.setSizeHint(QSize(0, 30))
             self.sidebar.addItem(item)
 
+    # --- サイドバーに足す・外す・グループ -----------------------------------------
+    @staticmethod
+    def _refresh_sidebars():
+        """お気に入りを変えたら、全部の窓のサイドバーを作り直す。"""
+        for win in WINDOWS:
+            win._fill_sidebar()
+            win._sync_sidebar()
+
+    @staticmethod
+    def _save_favorites():
+        try:
+            FAVORITES.save()
+        except OSError:
+            return False
+        return True
+
+    def add_to_sidebar(self, paths, group=None):
+        added = [p for p in paths if FAVORITES.add(p, group)]
+        if not added:
+            self.status.setText("すでにサイドバーにあります")
+            return
+        if self._save_favorites():
+            self._refresh_sidebars()
+            self.status.setText("サイドバーに追加しました: " + "、".join(favorites.label_of(p) for p in added))
+        else:
+            self.status.setText("サイドバーの保存に失敗しました")
+
+    def remove_from_sidebar(self, paths):
+        removed = [p for p in paths if FAVORITES.remove(p)]
+        if removed and self._save_favorites():
+            self._refresh_sidebars()
+            self.status.setText("サイドバーから外しました: " + "、".join(favorites.label_of(p) for p in removed))
+
+    def _ask_group_name(self, title, initial=""):
+        name, ok = QInputDialog.getText(self, title, "グループの名前", text=initial)
+        return name.strip() if ok and name.strip() else None
+
+    def _sidebar_toggle_menu(self, menu, paths):
+        """メニューに「サイドバーに追加／外す」を足す。paths は対象のフォルダの並び。
+
+        グループが 2 つ以上あるときは、追加先を選べる。
+        """
+        if not paths:
+            return
+        if all(FAVORITES.contains(p) for p in paths):
+            menu.addAction("サイドバーから外す(&S)", lambda: self.remove_from_sidebar(paths))
+            return
+        names = FAVORITES.group_names()
+        if len(names) < 2:
+            menu.addAction("サイドバーに追加(&S)", lambda: self.add_to_sidebar(paths))
+            return
+        sub = menu.addMenu("サイドバーに追加(&S)")
+        for n in names:
+            sub.addAction(n.replace("&", "&&"), lambda n=n: self.add_to_sidebar(paths, n))
+        sub.addSeparator()
+        sub.addAction("新しいグループ…", lambda: self._add_to_new_group(paths))
+
+    def _add_to_new_group(self, paths):
+        name = self._ask_group_name("新しいグループ")
+        if name:
+            FAVORITES.add_group(name)
+            self.add_to_sidebar(paths, name)
+
+    def _new_group(self):
+        name = self._ask_group_name("新しいグループ")
+        if name and FAVORITES.add_group(name) and self._save_favorites():
+            self._refresh_sidebars()
+            self.status.setText(f"グループを作りました: {name}")
+
+    def _rename_group(self, old):
+        new = self._ask_group_name("グループ名の変更", old)
+        if new and new != old and FAVORITES.rename_group(old, new) and self._save_favorites():
+            self._refresh_sidebars()
+
+    def _remove_group(self, name):
+        if FAVORITES.remove_group(name) and self._save_favorites():
+            self._refresh_sidebars()
+            self.status.setText(f"グループを外しました: {name}（フォルダは消えていません）")
+
+    def _move_fav_to_group(self, path, group):
+        if FAVORITES.move_to_group(path, group) and self._save_favorites():
+            self._refresh_sidebars()
+
+    def _move_fav(self, path, delta):
+        if FAVORITES.move_within(path, delta) and self._save_favorites():
+            self._refresh_sidebars()
+
+    def _address_ctx_menu(self, path, global_pos):
+        """アドレス欄（パンくず）の右クリック。その階層のフォルダを、サイドバーに足す・外す。"""
+        menu = QMenu(self)
+        self._sidebar_toggle_menu(menu, [path])
+        if not menu.isEmpty():
+            menu.exec(global_pos)
+
     def _sidebar_ctx_menu(self, pos):
         item = self.sidebar.itemAt(pos)
+        gpos = self.sidebar.viewport().mapToGlobal(pos)
         if item is None:
+            menu = QMenu(self)
+            menu.addAction("新しいグループ…", self._new_group)
+            menu.exec(gpos)
             return
         path = item.data(Qt.ItemDataRole.UserRole)
+        fav = item.data(_FAV)
         if path is None:
-            return   # 見出し行は無視する
+            if fav:   # 自分で作ったグループの見出し
+                group = fav["group"]
+                menu = QMenu(self)
+                menu.addAction("グループ名を変更…", lambda: self._rename_group(group))
+                menu.addAction("グループを外す", lambda: self._remove_group(group))
+                menu.addSeparator()
+                menu.addAction("新しいグループ…", self._new_group)
+                menu.exec(gpos)
+            return   # 組み込みの見出し行は無視する
 
         menu = QMenu(self)
         menu.addAction("新しいタブで開く", lambda: self.new_tab(path))
+        if fav:
+            menu.addSeparator()
+            menu.addAction("サイドバーから外す", lambda: self.remove_from_sidebar([path]))
+            menu.addAction("上へ", lambda: self._move_fav(path, -1))
+            menu.addAction("下へ", lambda: self._move_fav(path, 1))
+            move = menu.addMenu("グループを移す")
+            for n in FAVORITES.group_names():
+                act = move.addAction(n.replace("&", "&&"), lambda n=n: self._move_fav_to_group(path, n))
+                act.setEnabled(n != fav["group"])
+            move.addSeparator()
+            move.addAction("新しいグループへ…", lambda: self._move_fav_to_new_group(path))
         if self._is_ejectable(path, item.data(_DRIVE_INFO)):
             menu.addAction("取り外す", lambda: self._eject(path))
         menu.addSeparator()
         menu.addAction("プロパティ", lambda: osops.properties(
             path, int(self.winId())
         ))
-        menu.exec(self.sidebar.viewport().mapToGlobal(pos))
+        menu.exec(gpos)
+
+    def _move_fav_to_new_group(self, path):
+        name = self._ask_group_name("新しいグループ")
+        if name:
+            self._move_fav_to_group(path, name)
 
     @staticmethod
     def _is_ejectable(path, info):
@@ -959,6 +1110,10 @@ class MainWindow(QMainWindow):
                 menu.addAction("開く(&O)", lambda: self._activate_row(index.row()))
                 if e.is_dir:
                     menu.addAction("新しいタブで開く(&W)", lambda: self.new_tab(e.path))
+                    # 選んでいるフォルダ全部が対象。選びの外を右クリックしたときは、そのフォルダだけ
+                    sel = self._selected_paths()
+                    dirs = [p for p in sel if os.path.isdir(p)] if e.path in sel else [e.path]
+                    self._sidebar_toggle_menu(menu, dirs)
                 menu.addSeparator()
                 menu.addAction("切り取り(&T)", self.cut_selected)
                 menu.addAction("コピー(&C)", self.copy_selected)
@@ -974,6 +1129,8 @@ class MainWindow(QMainWindow):
             create.addAction("フォルダー(&F)", self.new_folder_here)
             menu.addSeparator()
             menu.addAction("新しいタブ(&T)", lambda: self.new_tab(self._path))
+            if self._path:
+                self._sidebar_toggle_menu(menu, [self._path])
             menu.addAction("最新の情報に更新(&R)", self.reload)
             menu.addSeparator()
             menu.addAction("プロパティ(&R)", lambda: self._properties(self._path))
@@ -1122,6 +1279,12 @@ class MainWindow(QMainWindow):
     def _on_icon_size(self, px):
         self.status.setText(f"アイコンの大きさ: {px}px")
         self._update_thumbs()
+        self._match_icon_source(px)
+
+    def _match_icon_source(self, px):
+        """種類アイコンも、表示の大きさで引き直す（拡大したときの大きさのズレを防ぐ）。"""
+        if self.model.icons.set_target(px):
+            self.model._redraw_icons()
 
     def _update_thumbs(self):
         """サムネイルは大きいアイコン表示のときだけ出す。
