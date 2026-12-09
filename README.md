@@ -86,6 +86,49 @@ Releases への公開は自動ではしない。出したいときに `-Release`
 
 ---
 
+## ここやで～（外から指し示す）
+
+起動中の Filer に、「これだよ」と画面の部品を指し示してもらえる。AI（Claude Code など）や他のプログラムから使う。
+表示だけで、ファイルにも設定にも触らない。
+
+```bash
+python fl_point.py HOW_TO_INSTALL.pdf KHE26201.crt --note "これを NAS に入れてください"
+python fl_point.py 配布用 --add --key dest --color blue --note "ここに置く"
+python fl_point.py --remove dest
+python fl_point.py --clear
+```
+
+- 指せるのは、いま開いている一覧のファイル・フォルダと、サイドバーの項目。名前は完全一致を先に、なければ部分一致で探す
+- 隣り合う行は、ひとつの囲いにまとまる。吹き出しは、窓に収まって、ほかの吹き出しと重ならない場所へ置く
+- 30 秒で消える。`--sec N` で変えられる（0 で消えない）。色は `--color`（pink、red、blue、green、orange、purple、`#rrggbb`）
+- 指したあとに作業者がファイルを選ぶと、選んだものを見て表示が変わる（`--no-watch` で止める）。指した時点で選んでいたものは判定しない
+  - 同じものを選んだ → 緑で「そうそれ～」（4 秒見せて消える）
+  - 違うものを選んだ → 橙で「ちゃうで～」
+  - 触ってはいけないものを選んだ → 赤い太枠で「あかんあかんあかん」。`*.key`、`*.pem`、`*.pfx`、`*.p12`、`id_rsa*`、名前に「秘密鍵」を含むものが対象。`--danger "*.bak"` で足せる
+  - 指したものの一部だけを選んでいる最中は、そのまま待つ
+- いま選んでいるファイルは `python fl_point.py --selection` で読める（1 行に 1 パス）
+- 頼みは `control.py` の名前付きパイプ（`point`）で受ける。`fl_point.py` は標準ライブラリだけで動き、PySide6 は要らない
+- 描くのは `kokoyade.py`。窓の上に、クリックが通り抜ける透明な部品を重ねる
+
+## MCP（AI から Filer を操作する）
+
+`filer_mcp.py` は、Filer を AI（Claude Code など）から操作する MCP サーバー。標準ライブラリだけで動く（pip 不要）。
+起動中の Filer に、`control.py` の名前付きパイプ経由で頼む。
+
+```bash
+claude mcp add filer -- py -3.12 C:\Users\shinoda.atsushi\filer\filer_mcp.py
+```
+
+| 道具 | できること |
+|---|---|
+| `filer_open_folder` | フォルダを新しいタブ（`new_tab`）、新しい窓（`new_window`）、いまのタブで開く。ファイルは開かない |
+| `filer_point` | ファイル・フォルダを「ここやで～」と指す。選びに「そうそれ～／ちゃうで～／あかんあかんあかん」と反応する |
+| `filer_selection` | いま選んでいるファイルのパスを読む |
+| `filer_clear` | 指した印を消す |
+
+- Filer に書き込む操作は「開く」だけ。ファイルの実行・削除・移動は、窓口に無い
+- 古い Filer（この機能の前の版）は、頼みを断る。再起動すると使える
+
 ## 窓とタブを覚える
 
 - 最後の窓を閉じたとき（トレイの「終了」も）に、全部の窓の位置・タブ・戻る/進むの履歴・表示モード・アイコンの大きさ・テーマ・隠しファイル表示・並び順を `%APPDATA%\Filer\session.json` に保存する

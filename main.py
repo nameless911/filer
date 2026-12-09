@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 import actions as fileops
 import appicon
 import control
+import kokoyade
 import model as core
 import osops
 import session
@@ -1404,6 +1405,30 @@ def _on_quit_request(path):
     return None
 
 
+def _on_open_request(req):
+    """外から「このフォルダを開いて」と頼まれたとき。MCP から使う。
+
+    req: {"path": フォルダ, "new_tab": 新しいタブで開くか（既定は真）, "new_window": 新しい窓で開くか}
+    フォルダ以外は開かない（ファイルを勝手に実行しないため）。
+    """
+    path = os.path.abspath(os.path.expanduser(str(req.get("path", ""))))
+    if not os.path.isdir(path):
+        return f"フォルダではありません: {path}"
+    if req.get("new_window") or not WINDOWS:
+        open_window(path)
+        return None
+    win = QApplication.activeWindow()
+    if win not in WINDOWS:
+        win = WINDOWS[-1]
+    if req.get("new_tab", True):
+        win.new_tab(path)
+    else:
+        win.navigate(path)
+    win.raise_()
+    win.activateWindow()
+    return None
+
+
 def _parse_args(argv):
     """[フォルダ] か --restore [状態ファイル]。フォルダを渡されたときは復元しない。"""
     args = argv[1:]
@@ -1418,7 +1443,8 @@ def main():
     app.setApplicationName("Filer")
     # トレイの「終了」など、窓を閉じずに終わる経路でも状態を覚える
     app.aboutToQuit.connect(save_session)
-    control.start(_on_quit_request)
+    control.start(_on_quit_request, lambda req: kokoyade.handle(req, WINDOWS),
+                  lambda: kokoyade.selection(WINDOWS), _on_open_request)
 
     restored = False
     if start is None:
