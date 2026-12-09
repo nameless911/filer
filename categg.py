@@ -126,6 +126,7 @@ class CatLayer(QWidget):
         self._get_items = get_items
         self._get_bar = get_bar
         self._active = False
+        self._mode = "ears"
         self._side = "R"
         self._t = 0.0          # 出てから（秒）
         self._out = 0.0        # 0 = 隠れている、1 = 全部出ている
@@ -171,9 +172,13 @@ class CatLayer(QWidget):
             self.update()
 
     # --- 出入り -------------------------------------------------------------
-    def start(self, side):
+    MODES = ("ears", "tail", "paw")
+
+    def start(self, side, mode=None):
+        """出るのは、耳か、尻尾か、猫パンチのどれか 1 つ。mode を省くと、ランダム。"""
         if self._active:
             return
+        self._mode = mode if mode in self.MODES else random.choice(self.MODES)
         self.assets = load_assets()     # 置き換えた絵を、出すたびに読み直す
         self._active = True
         self._side = side
@@ -193,7 +198,7 @@ class CatLayer(QWidget):
         self._t += dt
         goal = 1.0 if self._active else 0.0
         self._out += max(-dt * 2.5, min(dt * 2.5, goal - self._out))
-        if self._active and self._out > 0.95:
+        if self._active and self._out > 0.95 and self._mode == "paw":
             self._step_paw()
         if not self._active and self._out <= 0.0:
             self._timer.stop()
@@ -283,9 +288,12 @@ class CatLayer(QWidget):
         # 猫は、バーの後ろにいる。バーの縁より上だけを描く
         p.save()
         p.setClipRect(QRectF(0, 0, self.width(), top))
-        self._paint_tail(p, ax, top, side, e)
-        self._paint_ears(p, ax, top, e)
-        self._paint_paw(p, ax, top, side, e)
+        if self._mode == "tail":
+            self._paint_tail(p, ax, top, side, e)
+        elif self._mode == "ears":
+            self._paint_ears(p, ax, top, e)
+        else:
+            self._paint_paw(p, ax, top, side, e)
         p.restore()
 
     # 耳：縁から出る。ときどきピクッとする
