@@ -54,6 +54,27 @@ EAR_INNER = QColor("#D9A9B8")
 PAD = QColor("#C9778F")
 
 
+def assets_dir():
+    """絵の差し込み先。EXE を作り直さなくても、ここへ置くだけで差し替わる。"""
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "Filer", "cat")
+
+
+def load_assets():
+    """差し込まれた絵（透過 PNG）を読む。無いものは None（内蔵の絵を使う）。
+
+    ear.png   耳 1 つ。上向き。付け根が、画像の下の真ん中。右の耳は、左右反転して使う
+    tail.png  尻尾。上向きにまっすぐ。付け根が、画像の下の真ん中
+    paw.png   前脚。下向き。肩が、画像の上の真ん中で、足先が、下の真ん中
+    """
+    from PySide6.QtGui import QPixmap
+    out = {}
+    for key in ("ear", "tail", "paw"):
+        pm = QPixmap(os.path.join(assets_dir(), key + ".png"))
+        out[key] = None if pm.isNull() else pm
+    return out
+
+
 def prints_path():
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
     return os.path.join(base, "Filer", "pawprints.json")
@@ -111,6 +132,7 @@ class CatLayer(QWidget):
         self._phase = None     # 脚の動き：{'target', 't0', 'stage'}
         self._rng = random.Random(7)
         self.prints = self._load()    # {path: [[fx, fy, angle], ...]}
+        self.assets = load_assets()
         self._punched = set()
         self._timer = QTimer(self)
         self._timer.setInterval(int(1000 / self.FPS))
@@ -152,6 +174,7 @@ class CatLayer(QWidget):
     def start(self, side):
         if self._active:
             return
+        self.assets = load_assets()     # 置き換えた絵を、出すたびに読み直す
         self._active = True
         self._side = side
         self._t = 0.0
@@ -266,7 +289,30 @@ class CatLayer(QWidget):
         p.restore()
 
     # 耳：縁から出る。ときどきピクッとする
+    @staticmethod
+    def _draw_up(p, pm, height, base, rot, e, mirror=False):
+        """上向きの絵を、付け根（下の真ん中）を base に置いて描く。e=0 で隠れ、1 で全部出る。"""
+        w = pm.width() * height / pm.height()
+        p.save()
+        p.translate(base)
+        p.rotate(rot)
+        if mirror:
+            p.scale(-1, 1)
+        p.translate(0, (1 - e) * height)
+        p.drawPixmap(QRectF(-w / 2, -height, w, height), pm, QRectF(pm.rect()))
+        p.restore()
+
     def _paint_ears(self, p, ax, top, e):
+        pm = self.assets.get("ear")
+        if pm is not None:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            for k, sgn in enumerate((-1, 1)):
+                tw = 0.0
+                phase = (self._t * (1.3 + 0.37 * k) + k * 1.7) % 2.6
+                if phase < 0.18:
+                    tw = math.sin(phase / 0.18 * math.pi) * 16 * (1 if k == 0 else -1)
+                self._draw_up(p, pm, 46, QPointF(ax + sgn * 20, top + 4), tw + sgn * 10, e, mirror=(sgn > 0))
+            return
         rise = 34.0 * e
         for k, sgn in enumerate((-1, 1)):
             tw = 0.0
@@ -298,6 +344,11 @@ class CatLayer(QWidget):
     # 尻尾：縁から立ち上がって、ファイルの表面をなでるように、左右に揺れる
     def _paint_tail(self, p, ax, top, side, e):
         base = QPointF(ax + side * 70, top + 2)
+        pm = self.assets.get("tail")
+        if pm is not None:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            self._draw_up(p, pm, 150, base, side * 12 + math.sin(self._t * 2.1) * 14, e)
+            return
         length = 150.0 * e
         sway = math.sin(self._t * 2.1) * 0.55
         pts = []
@@ -372,11 +423,18 @@ class CatLayer(QWidget):
         ln = math.hypot(d.x(), d.y())
         if ln < 6:
             return
-        ang = math.degrees(math.atan2(d.y(), d.x())) + 90
+        ang = math.degrees(math.atan2(d.y(), d.x())) - 90   # 局所の +y（腕の伸びる向き）を d に合わせる
         p.save()
         p.translate(base)
         p.rotate(ang)
         L = ln
+        pm = self.assets.get("paw")
+        if pm is not None:      # 肩を base に、足先を pos に合わせて、縦に引き伸ばす
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            w = min(pm.width() * 0.9, 44.0)
+            p.drawPixmap(QRectF(-w / 2, 0, w, L + 6), pm, QRectF(pm.rect()))
+            p.restore()
+            return
         w0, w1 = 15.0, 11.0
         arm = QPainterPath()
         arm.moveTo(-w0, 0)
