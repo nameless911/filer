@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QDrag, QIcon, QImage, QMouseEvent, QPainter, QPixmap
+from PySide6.QtGui import QColor, QCursor, QDrag, QIcon, QImage, QMouseEvent, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -1065,6 +1065,52 @@ class IconNameDelegate(NameEditDelegate):
         grid = view.gridSize()
         return QSize(grid.width() - theme.ICON_SPACING * 2, grid.height() - theme.ICON_SPACING * 2)
 
+    # --- 名前の位置を、アイコンに半行ぶん寄せる ----------------------------------
+    # Qt は、アイコンと名前の間に、余白（文字の余白 + padding）を固定で入れる。
+    # スタイルシートでは、ここだけを詰められないので、名前だけを自前で描く。
+    # 背景・アイコン・選択の枠は、これまでどおり Qt に描かせる。
+    @staticmethod
+    def pull(fm):
+        """名前を上へ寄せる量(px)。行の高さの半分。"""
+        return fm.lineSpacing() // 2
+
+    def _text_rect(self, opt, widget):
+        style = widget.style() if widget else QApplication.style()
+        rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, widget)
+        margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, opt, widget) + 1
+        rect = rect.adjusted(margin, 0, -margin, 0)
+        rect.translate(0, -self.pull(opt.fontMetrics))
+        return rect
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        widget = option.widget
+        style = widget.style() if widget else QApplication.style()
+        text = opt.text
+        bare = QStyleOptionViewItem(opt)
+        bare.text = ""
+        bare.features &= ~QStyleOptionViewItem.ViewItemFeature.HasDisplay
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, bare, painter, widget)
+
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        group = QPalette.ColorGroup.Active if opt.state & QStyle.StateFlag.State_Active \
+            else QPalette.ColorGroup.Inactive
+        role = QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
+        painter.save()
+        painter.setFont(opt.font)
+        painter.setPen(opt.palette.color(group, role))
+        painter.drawText(self._text_rect(opt, widget),
+                         int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop), text)
+        painter.restore()
+
+    def updateEditorGeometry(self, editor, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        rect = self._text_rect(opt, option.widget)
+        rect.setHeight(max(rect.height(), opt.fontMetrics.lineSpacing() + 6))
+        editor.setGeometry(rect)
+
 
 class _NoIME:
     """日本語入力（IME）を受け付けない一覧にする。
@@ -1277,7 +1323,8 @@ class IconView(_NoIME, QListView):
                     if need >= theme.ICON_TEXT_MAX_LINES:
                         break
         self.text_lines = need
-        height = size + theme.ICON_PAD_Y
+        # 名前を半行ぶん上へ寄せたので、升目の高さも、同じ分だけ詰める
+        height = size + theme.ICON_PAD_Y - IconNameDelegate.pull(fm)
         if need > 1 and model is not None and model.rowCount():
             # 文字欄の高さを Qt に実測させ、need 行ぶんに足りない分だけ升目を伸ばす。
             # 足りないと Qt が最後に入る行で残りをまとめて省略してしまう。
