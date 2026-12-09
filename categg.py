@@ -149,6 +149,23 @@ class CatLayer(QWidget):
         self._save()
         self.update()
 
+    def has_prints_for(self, paths):
+        return any(self.prints.get(p) for p in paths)
+
+    def clear_prints_for(self, paths):
+        """指定したファイルの足跡だけを消す。"""
+        for p in paths:
+            self.prints.pop(p, None)
+            self._punched.discard(p)
+        self._save()
+        self.update()
+
+    def prints_in(self, folder):
+        """folder の直下で、足跡が付いているパス。"""
+        folder = os.path.normcase(os.path.abspath(folder))
+        return [p for p, v in self.prints.items()
+                if v and os.path.normcase(os.path.dirname(os.path.abspath(p))) == folder]
+
     def _load(self):
         try:
             with open(prints_path(), encoding="utf-8") as f:

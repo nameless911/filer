@@ -730,10 +730,17 @@ class MainWindow(QMainWindow):
                         "rect": QRectF(tl.x(), tl.y(), r.width(), r.height())})
         return out
 
-    def _cat_clear_action(self, menu):
-        """猫の足跡が残っているときだけ、右クリックメニューに「猫の足跡を消す」を足す。"""
-        if self._cat.has_prints():
-            menu.addAction("猫の足跡を消す", self._cat.clear_prints)
+    def _cat_clear_action(self, menu, paths=None):
+        """猫の足跡が残っているときだけ、右クリックメニューに足す。
+        ファイルの上では、そのファイル（選択中なら選択全部）の足跡だけ。
+        何もない所では、いま開いているフォルダーの足跡を全部。"""
+        if paths is None:
+            found = self._cat.prints_in(self._path) if self._path else []
+            if found:
+                menu.addAction("このフォルダーの猫の足跡を全部消す",
+                               lambda: self._cat.clear_prints_for(found))
+        elif self._cat.has_prints_for(paths):
+            menu.addAction("猫の足跡を消す", lambda: self._cat.clear_prints_for(paths))
 
     def _cat_event(self, obj, event):
         """バー（ステータス欄）の押し続けを見る。戻り値は、イベントを食ったか。"""
@@ -1224,7 +1231,8 @@ class MainWindow(QMainWindow):
                 menu.addAction("名前の変更(&M)", lambda: self._edit_index(index))
                 menu.addAction("削除(&D)", self.delete_selected)
                 menu.addSeparator()
-                self._cat_clear_action(menu)
+                sel = self._selected_paths()
+                self._cat_clear_action(menu, sel if e.path in sel else [e.path])
                 menu.addAction("プロパティ(&R)", lambda: self._properties(e.path))
         else:
             menu.addAction("貼り付け(&P)", self.paste_here)
