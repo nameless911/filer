@@ -730,6 +730,11 @@ class MainWindow(QMainWindow):
                         "rect": QRectF(tl.x(), tl.y(), r.width(), r.height())})
         return out
 
+    def _cat_clear_action(self, menu):
+        """猫の足跡が残っているときだけ、右クリックメニューに「猫の足跡を消す」を足す。"""
+        if self._cat.has_prints():
+            menu.addAction("猫の足跡を消す", self._cat.clear_prints)
+
     def _cat_event(self, obj, event):
         """バー（ステータス欄）の押し続けを見る。戻り値は、イベントを食ったか。"""
         t = event.type()
@@ -1219,6 +1224,7 @@ class MainWindow(QMainWindow):
                 menu.addAction("名前の変更(&M)", lambda: self._edit_index(index))
                 menu.addAction("削除(&D)", self.delete_selected)
                 menu.addSeparator()
+                self._cat_clear_action(menu)
                 menu.addAction("プロパティ(&R)", lambda: self._properties(e.path))
         else:
             menu.addAction("貼り付け(&P)", self.paste_here)
@@ -1231,11 +1237,8 @@ class MainWindow(QMainWindow):
                 self._sidebar_toggle_menu(menu, [self._path])
             menu.addAction("最新の情報に更新(&R)", self.reload)
             menu.addSeparator()
+            self._cat_clear_action(menu)
             menu.addAction("プロパティ(&R)", lambda: self._properties(self._path))
-
-        if self._cat.has_prints():
-            menu.addSeparator()
-            menu.addAction("猫の足跡を消す", self._cat.clear_prints)
 
         if not menu.isEmpty():
             menu.exec(view.viewport().mapToGlobal(pos))
