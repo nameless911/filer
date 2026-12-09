@@ -957,14 +957,26 @@ class MainWindow(QMainWindow):
         state = self._tabs.pop(index)
         self.tabbar.removeTab(index)
         key = uuid.uuid4().hex
+        state["view"] = self._view_state()   # 独立した窓になるとき、表示を引き継ぐため
         PENDING_TABS[key] = state
         return key
 
     def _peek_tab(self, index):
         """タブを取り外さず、控えだけ作る。窓ごと移すときに使う。"""
         key = uuid.uuid4().hex
-        PENDING_TABS[key] = self._tabs[index]
+        PENDING_TABS[key] = dict(self._tabs[index], view=self._view_state())
         return key
+
+    def _view_state(self):
+        """窓ごとの表示の設定（表示モード・アイコンの大きさ・並び順など）。"""
+        return {
+            "view_mode": self._view_mode,
+            "icon_step": self.icons.size_step(),
+            "show_hidden": self._show_hidden,
+            "theme": self._theme,
+            "sort": [self._sort_key, self._sort_reverse],
+            "dirs_first": self.act_dirs_first.isChecked(),
+        }
 
     def _adopt_tab(self, key, index):
         """他の窓から来たタブを受け取る。"""
@@ -987,6 +999,9 @@ class MainWindow(QMainWindow):
         if not state:
             return
         win = open_window(state["path"], at=pos - QPoint(60, 12))
+        # 表示モードなども引き継ぐ（窓ごとの設定なので、新しい窓は初期値から始まってしまう）
+        if isinstance(state.get("view"), dict):
+            win.apply_state(state["view"])
         # 履歴も引き継ぐ。移した先で戻れないと、ただのコピーになってしまう。
         win._tabs[0]["history"] = state["history"]
         win._tabs[0]["future"] = state["future"]
